@@ -1,0 +1,25 @@
+# Um único Web Service: o servidor Node serve o site (dist/) e a API juntos.
+# Os arquivos do projeto precisam estar na RAIZ do repositório.
+services:
+  - type: web
+    name: gulocord
+    runtime: node
+    plan: free
+    # --include=dev é necessário: o Render define NODE_ENV=production e, sem isso,
+    # o npm não instala vite/typescript/tailwind e o build do site falha.
+    buildCommand: npm install --include=dev && npm run build && cd server && npm install
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: TURN_URL
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
