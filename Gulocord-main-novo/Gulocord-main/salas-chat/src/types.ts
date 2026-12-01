@@ -1,0 +1,57 @@
+export type Status = "online" | "idle" | "dnd" | "offline";
+
+export interface Member {
+  id: string;
+  name: string;
+  color: string;
+  avatar?: string | null;
+  status: Status;
+  activity?: string;
+  isBot?: boolean;
+}
+
+export interface Reaction {
+  emoji: string;
+  count: number;
+  byMe: boolean;
+}
+
+export interface Attachment {
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  size: number;
+  /** Data URL so the file can be viewed or downloaded straight from the site. */
+  dataUrl: string;
+}
+
+export interface Message {
+  id: string;
+  authorId: string;
+  content: string;
+  ts: number;
+  attachment?: Attachment;
+  reactions?: Reaction[];
+}
+
+export interface TextChannel {
+  id: string;
+  name: string;
+  type: "text";
+  topic?: string;
+}
+
+export interface VoiceChannel {
+  id: string;
+  name: string;
+  type: "voice";
+  password?: string;
+}
+
+export interface VoiceFlags {
+  muted?: boolean;
+  deafened?: boolean;
+  /** Set by an admin; the person cannot undo it. */
+  serverMuted?: boolean;
+  serverDeafened?: boolean;
+}
