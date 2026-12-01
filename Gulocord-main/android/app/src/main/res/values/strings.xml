@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Gulocord</string>
-    <!-- TROQUE pelo endereco do seu site no Render (sem barra no final) -->
-    <string name="app_url">https://gulocord.onrender.com</string>
-</resources>
