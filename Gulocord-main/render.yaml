@@ -1,0 +1,24 @@
+# Um único Web Service. O app fica na pasta salas-chat (como antes).
+# O "npm install" já instala o servidor e gera o site (script postinstall).
+services:
+  - type: web
+    name: gulocord
+    runtime: node
+    rootDir: salas-chat
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: TURN_URL
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
