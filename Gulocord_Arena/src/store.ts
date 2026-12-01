@@ -3,14 +3,48 @@ import type {
   Attachment,
   Member,
   Message,
+  TextChannel,
   VoiceChannel,
   VoiceFlags,
 } from "./types";
-import { ME, TEXT_CHANNELS } from "./data";
+import { ME, TEXT_CHANNELS, VOICE_CHANNELS } from "./data";
+import { uid } from "./utils/format";
 import { startMic, stopMic, updateLive, type MicOptions } from "./audio";
 import { useSettings } from "./settings";
+import { useAdmin } from "./admin";
 import { playSound } from "./sounds";
-import { api } from "./api";
+import {
+  emitAdmin,
+  emitChat,
+  emitReaction,
+  emitVoiceJoin,
+  emitVoiceLeave,
+  isOnline,
+} from "./net";
+
+/** Presence entry broadcast by the Socket.IO server. */
+export interface ServerPresence {
+  uid: string;
+  name: string;
+  color: string;
+  avatar?: string | null;
+  admin?: boolean;
+  voice?: string | null;
+  muted?: boolean;
+  deafened?: boolean;
+}
+
+export interface ServerMessage {
+  id: string;
+  authorId: string | null;
+  authorName: string;
+  authorColor: string;
+  authorAvatar?: string | null;
+  content: string;
+  attachment?: Attachment | null;
+  reactions?: Record<string, string[]>;
+  ts: number;
+}
 
 export type View = "chat" | "call";
 
@@ -21,20 +55,17 @@ export interface ContextMenuState {
 }
 
 interface Store {
-  ready: boolean;
-  me: Member | null;
-  admin: boolean;
-  members: Member[]; // online users
-  textChannels: { id: string; name: string; type: "text"; topic?: string }[];
+  members: Member[];
+  textChannels: TextChannel[];
   voiceChannels: VoiceChannel[];
   messages: Record<string, Message[]>;
   voiceUsers: Record<string, string[]>;
   flags: Record<string, VoiceFlags>;
-  iceservers: RTCIceServer[];
 
   view: View;
   activeTextId: string;
   connectedVoiceId: string | null;
+  unlocked: string[];
   passwordPromptId: string | null;
   settingsOpen: boolean;
   drawer: boolean;
@@ -51,9 +82,15 @@ interface Store {
 
   toast: string | null;
   contextMenu: ContextMenuState | null;
+  serverUid: string | null;
+  serverOnline: boolean;
 
-  applyHello: (h: any) => void;
-  onRtc: (fn: (m: any) => void) => () => void;
+  setServerIdentity: (uid: string | null) => void;
+  setServerOnline: (online: boolean) => void;
+  applyPresence: (list: ServerPresence[]) => void;
+  applyHistory: (list: ServerMessage[]) => void;
+  applyChat: (raw: ServerMessage) => void;
+  applyServerReactions: (id: string, raw: Record<string, string[]>) => void;
 
   setView: (view: View) => void;
   setDrawer: (open: boolean) => void;
@@ -62,12 +99,13 @@ interface Store {
   requestVoice: (id: string) => void;
   joinVoice: (id: string) => void;
   leaveVoice: () => void;
-  submitPassword: (id: string, password: string) => void;
+  submitPassword: (id: string, password: string) => boolean;
   closePasswordPrompt: () => void;
   createVoice: (name: string, password: string) => void;
-  addVoiceChannel: (name: string, password: string) => Promise<string | null>;
+  addVoiceChannel: (name: string, password: string) => string | null;
   removeVoiceChannel: (id: string) => void;
   sendMessage: (content: string, attachment?: Attachment) => void;
+  receive: (channelId: string, authorId: string, content: string) => void;
   toggleReaction: (messageId: string, emoji: string) => void;
   resetSession: () => void;
   toggleMic: () => void;
@@ -93,6 +131,54 @@ function stopStream(s: MediaStream | null) {
   s?.getTracks().forEach((t) => t.stop());
 }
 
+const isAdmin = () => useAdmin.getState().authenticated;
+
+const CHANNELS_KEY = "gulocord-voice-channels";
+
+function readVoiceChannels(): VoiceChannel[] {
+  try {
+    const saved = localStorage.getItem(CHANNELS_KEY);
+    if (!saved) return VOICE_CHANNELS;
+    const channels: unknown = JSON.parse(saved);
+    if (
+      Array.isArray(channels) &&
+      channels.every(
+        (ch) =>
+          typeof ch.id === "string" &&
+          typeof ch.name === "string" &&
+          ch.type === "voice" &&
+          (ch.password === undefined || typeof ch.password === "string")
+      )
+    ) {
+      return channels;
+    }
+  } catch {
+    // Storage can be unavailable in private browsing or file previews.
+  }
+  return VOICE_CHANNELS;
+}
+
+function saveVoiceChannels(channels: VoiceChannel[]) {
+  try {
+    localStorage.setItem(CHANNELS_KEY, JSON.stringify(channels));
+  } catch {
+    // The channels still work for the current tab if storage is unavailable.
+  }
+}
+
+const initialChannels = readVoiceChannels();
+
+const emptyVoiceUsers = (channels: VoiceChannel[]): Record<string, string[]> =>
+  Object.fromEntries(channels.map((channel) => [channel.id, []]));
+
+/** Moves a person out of every voice channel and into `channelId` (or nowhere when null). */
+function placeUser(vu: Record<string, string[]>, userId: string, channelId: string | null) {
+  const out: Record<string, string[]> = {};
+  for (const [key, ids] of Object.entries(vu)) out[key] = ids.filter((id) => id !== userId);
+  if (channelId) out[channelId] = [...(out[channelId] ?? []), userId];
+  return out;
+}
+
 const optsFromSettings = (): MicOptions => {
   const s = useSettings.getState();
   return {
@@ -108,8 +194,6 @@ const optsFromSettings = (): MicOptions => {
 let toastTimer: number | undefined;
 
 export const useStore = create<Store>((set, get) => {
-  const norm = (id: string) => (id && id === get().me?.id ? "me" : id);
-
   const applyMic = () => {
     const { micStream, micMuted, deafened, flags } = get();
     const server = flags.me ?? {};
@@ -121,7 +205,7 @@ export const useStore = create<Store>((set, get) => {
     if (get().micStream) return;
     try {
       const stream = await startMic(optsFromSettings(), (lvl) => set({ micLevel: lvl }));
-      if (!stream) return;
+      if (!stream) return; // substituído por outra chamada
       if (!get().previewing && !get().connectedVoiceId) {
         stopMic();
         set({ micLevel: 0 });
@@ -134,98 +218,18 @@ export const useStore = create<Store>((set, get) => {
     }
   };
 
-  /* ------------------------- server event wiring ------------------------- */
-  let wired = false;
-  const wire = () => {
-    if (wired) return;
-    wired = true;
-    api.on("msg", (m) => {
-      const msg = m.message;
-      msg.authorId = norm(msg.authorId);
-      if (msg.authorId !== "me") playSound("message");
-      set((st) => {
-        const cid = msg.channel ?? st.activeTextId;
-        const list = st.messages[cid] ?? [];
-        if (list.some((m) => m.id === msg.id)) return st; // dedupe (reconnect/replay)
-        return { messages: { ...st.messages, [cid]: [...list, msg] } };
-      });
-    });
-    api.on("react", (m) => {
-      set((st) => {
-        const out: Record<string, Message[]> = {};
-        for (const [cid, list] of Object.entries(st.messages)) {
-          out[cid] = list.map((msg) =>
-            msg.id === m.messageId
-              ? {
-                  ...msg,
-                  reactions: (m.reactions as any[]).map((r) => ({
-                    emoji: r.emoji,
-                    count: r.count,
-                    byMe: (r.users ?? []).includes(st.me?.id),
-                  })),
-                }
-              : msg
-          );
-        }
-        return { messages: out };
-      });
-    });
-    api.on("voice", (m) => {
-      const voiceUsers: Record<string, string[]> = {};
-      for (const [cid, ids] of Object.entries(m.voice as Record<string, string[]>))
-        voiceUsers[cid] = ids.map(norm);
-      set({ voiceUsers });
-    });
-    api.on("online", (m) => {
-      const members: Member[] = (m.users as any[]).map((u) => ({
-        id: norm(u.id),
-        name: u.name,
-        color: u.color,
-        avatar: u.avatar ?? null,
-        status: "online" as const,
-        isBot: u.isAdmin ? true : undefined,
-      }));
-      set({ members });
-    });
-    api.on("channels", (m) => {
-      const channels = (m.channels as any[]).filter((c) => c.type === "voice");
-      set({ voiceChannels: channels });
-    });
-    api.on("flags", (m) => {
-      const flags: Record<string, VoiceFlags> = {};
-      for (const [uid, f] of Object.entries(m.flags as Record<string, any>))
-        flags[norm(uid)] = f;
-      set({ flags });
-      applyMic();
-    });
-    api.on("me", (m) => {
-      const u = m.user;
-      set({ me: { id: "me", name: u.name, color: u.color, avatar: u.avatar ?? null, status: "online" } });
-    });
-    api.on("kicked", () => {
-      get().resetSession();
-      window.location.reload();
-    });
-    api.on("_close", () => {
-      if (get().ready) get().showToast("Conexão perdida. Tentando reconectar…");
-    });
-  };
-
   return {
-    ready: false,
-    me: null,
-    admin: false,
-    members: [],
+    members: [ME],
     textChannels: TEXT_CHANNELS,
-    voiceChannels: [],
-    messages: {},
-    voiceUsers: {},
+    voiceChannels: initialChannels,
+    messages: { geral: [] },
+    voiceUsers: emptyVoiceUsers(initialChannels),
     flags: {},
-    iceservers: [{ urls: "stun:stun.l.google.com:19302" }],
 
     view: "chat",
     activeTextId: "geral",
     connectedVoiceId: null,
+    unlocked: [],
     passwordPromptId: null,
     settingsOpen: false,
     drawer: false,
@@ -242,54 +246,113 @@ export const useStore = create<Store>((set, get) => {
 
     toast: null,
     contextMenu: null,
+    serverUid: null,
+    serverOnline: false,
 
-    applyHello: (h) => {
-      wire();
-      const channels = (h.channels as any[]) ?? [];
-      const voiceChannels = channels.filter((c) => c.type === "voice");
-      const firstText = channels.find((c) => c.type === "text")?.id ?? "geral";
-      const voiceUsers: Record<string, string[]> = {};
-      for (const [cid, ids] of Object.entries(h.voice as Record<string, string[]>))
-        voiceUsers[cid] = (ids as string[]).map(norm);
+    setServerIdentity: (uid) => set({ serverUid: uid }),
+    setServerOnline: (online) => set({ serverOnline: online }),
+
+    applyPresence: (list) => {
+      const meUid = get().serverUid;
+      const mapped: Member[] = list.map((p) => ({
+        id: p.uid === meUid ? "me" : p.uid,
+        name: p.name,
+        color: p.color,
+        avatar: p.avatar ?? null,
+        status: "online",
+      }));
+      if (meUid && !mapped.some((m) => m.id === "me")) mapped.unshift({ ...ME, id: "me" });
+      const voiceUsers: Record<string, string[]> = Object.fromEntries(
+        get().voiceChannels.map((c) => [c.id, []])
+      );
       const flags: Record<string, VoiceFlags> = {};
-      for (const [uid, f] of Object.entries(h.flags as Record<string, any>))
-        flags[norm(uid)] = f as VoiceFlags;
-      const messages: Record<string, Message[]> = {};
-      for (const [cid, list] of Object.entries(h.messages as Record<string, Message[]>)) {
-        messages[cid] = (list as any[]).map((m) => ({
-          ...m,
-          authorId: norm(m.authorId),
-          reactions: (m.reactions ?? []).map((r: any) => ({
-            emoji: r.emoji,
-            count: r.count,
-            byMe: (r.users ?? []).includes(h.user.id),
-          })),
-        }));
+      for (const p of list) {
+        const id = p.uid === meUid ? "me" : p.uid;
+        if (p.voice) voiceUsers[p.voice] = [...(voiceUsers[p.voice] ?? []), id];
+        flags[id] = { serverMuted: !!p.muted, serverDeafened: !!p.deafened };
       }
-      set({
-        ready: true,
-        admin: !!h.admin,
-        me: { id: "me", name: h.user.name, color: h.user.color, avatar: h.user.avatar ?? null, status: "online" },
-        members: (h.online ?? []).map((u: any) => ({
-          id: norm(u.id),
-          name: u.name,
-          color: u.color,
-          avatar: u.avatar ?? null,
-          status: "online" as const,
-        })),
-        voiceChannels,
-        messages,
-        voiceUsers,
-        flags,
-        iceservers: h.iceservers ?? get().iceservers,
-        activeTextId: firstText,
-      });
-      // If I am in a voice channel per server state, reflect it.
-      const myChannel = Object.entries(voiceUsers).find(([, ids]) => ids.includes("me"))?.[0] ?? null;
-      if (myChannel) set({ connectedVoiceId: myChannel, view: "call" });
+      set({ members: mapped, voiceUsers, flags });
     },
 
-    onRtc: (fn) => api.on("rtc", fn),
+    applyHistory: (list) => {
+      const meUid = get().serverUid;
+      const mapped: Message[] = list.map((m) => ({
+        id: m.id,
+        authorId: m.authorId === meUid ? "me" : (m.authorId ?? "sistema"),
+        content: m.content,
+        ts: m.ts,
+        attachment: m.attachment ?? undefined,
+        reactions: Object.entries(m.reactions ?? {}).map(([emoji, users]) => ({
+          emoji,
+          count: users.length,
+          byMe: !!meUid && users.includes(meUid),
+        })),
+      }));
+      set((st) => ({ messages: { ...st.messages, geral: mapped } }));
+    },
+
+    applyChat: (raw) => {
+      const meUid = get().serverUid;
+      const authorId = raw.authorId === meUid ? "me" : (raw.authorId ?? "sistema");
+      const message: Message = {
+        id: raw.id,
+        authorId,
+        content: raw.content,
+        ts: raw.ts,
+        attachment: raw.attachment ?? undefined,
+        reactions: Object.entries(raw.reactions ?? {}).map(([emoji, users]) => ({
+          emoji,
+          count: users.length,
+          byMe: !!meUid && users.includes(meUid),
+        })),
+      };
+      set((st) => {
+        const current = st.messages.geral ?? [];
+        const exists = current.some((m) => m.id === message.id);
+        const members = st.members.some((m) => m.id === authorId)
+          ? st.members
+          : [
+              ...st.members,
+              {
+                id: authorId,
+                name: raw.authorName,
+                color: raw.authorColor,
+                avatar: raw.authorAvatar ?? null,
+                status: "online" as const,
+              },
+            ];
+        return {
+          members,
+          messages: {
+            ...st.messages,
+            geral: exists
+              ? current.map((m) => (m.id === message.id ? message : m))
+              : [...current, message],
+          },
+        };
+      });
+    },
+
+    applyServerReactions: (id, raw) => {
+      const meUid = get().serverUid;
+      set((st) => ({
+        messages: {
+          ...st.messages,
+          geral: (st.messages.geral ?? []).map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  reactions: Object.entries(raw).map(([emoji, users]) => ({
+                    emoji,
+                    count: users.length,
+                    byMe: !!meUid && users.includes(meUid),
+                  })),
+                }
+              : m
+          ),
+        },
+      }));
+    },
 
     setView: (view) => set({ view }),
     setDrawer: (drawer) => set({ drawer }),
@@ -298,34 +361,50 @@ export const useStore = create<Store>((set, get) => {
     openText: (id) => set({ activeTextId: id, view: "chat", drawer: false }),
 
     requestVoice: (id) => {
-      if (get().connectedVoiceId === id) {
+      const st = get();
+      const ch = st.voiceChannels.find((c) => c.id === id);
+      if (!ch) return;
+      if (st.connectedVoiceId === id) {
         set({ view: "call", drawer: false });
+        return;
+      }
+      if (ch.password && !st.unlocked.includes(id)) {
+        set({ passwordPromptId: id });
         return;
       }
       get().joinVoice(id);
     },
 
-    joinVoice: async (id) => {
-      try {
-        const r = await api.request({ t: "voice", action: "join", channelId: id });
-        set({ connectedVoiceId: r.channelId, view: "call", drawer: false, passwordPromptId: null });
-        playSound("join");
-        get().showToast(`Você entrou na call`);
-        void acquireMic();
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : "Não foi possível entrar.";
-        if (/senha/i.test(msg)) set({ passwordPromptId: id });
-        else get().showToast(msg);
+    joinVoice: (id) => {
+      const st = get();
+      const ch = st.voiceChannels.find((c) => c.id === id);
+      if (!ch) return;
+      if (st.connectedVoiceId === id) {
+        set({ view: "call", drawer: false });
+        return;
       }
+      set({
+        voiceUsers: placeUser(st.voiceUsers, "me", id),
+        connectedVoiceId: id,
+        view: "call",
+        drawer: false,
+        passwordPromptId: null,
+      });
+      playSound("join");
+      get().showToast(`Você entrou em ${ch.name}`);
+      if (isOnline()) emitVoiceJoin(id);
+      void acquireMic();
     },
 
     leaveVoice: () => {
-      api.send({ t: "voice", action: "leave" });
       const st = get();
+      if (!st.connectedVoiceId) return;
       stopStream(st.camStream);
       stopStream(st.screenStream);
       stopMic();
+      if (isOnline()) emitVoiceLeave();
       set({
+        voiceUsers: placeUser(st.voiceUsers, "me", null),
         connectedVoiceId: null,
         view: "chat",
         camOn: false,
@@ -340,46 +419,118 @@ export const useStore = create<Store>((set, get) => {
     },
 
     submitPassword: (id, password) => {
-      api.send({ t: "voice", action: "join", channelId: id, password });
-      // joinVoice handles errors; here we just optimistically try via request:
-      api
-        .request({ t: "voice", action: "join", channelId: id, password })
-        .then((r) => {
-          set({ connectedVoiceId: r.channelId, view: "call", passwordPromptId: null });
-          playSound("join");
-          void acquireMic();
-        })
-        .catch(() => get().showToast("Senha incorreta."));
+      const ch = get().voiceChannels.find((c) => c.id === id);
+      if (!ch) return false;
+      if (ch.password && ch.password !== password) {
+        get().showToast("Senha incorreta.");
+        return false;
+      }
+      set((st) => ({ unlocked: [...st.unlocked, id] }));
+      get().joinVoice(id);
+      return true;
     },
 
     closePasswordPrompt: () => set({ passwordPromptId: null }),
 
     createVoice: (name, password) => {
-      void get().addVoiceChannel(name, password).then((id) => {
-        if (id) void get().joinVoice(id);
-      });
+      const label = name.trim() || `Nova call ${get().voiceChannels.length + 1}`;
+      const id = get().addVoiceChannel(label, password);
+      if (id) get().joinVoice(id);
+      else get().showToast("Já existe uma call com esse nome.");
     },
 
-    addVoiceChannel: async (name, password) => {
-      try {
-        const r = await api.request({ t: "chan", action: "add", name, password });
-        return r.id ?? null;
-      } catch (e) {
-        get().showToast(e instanceof Error ? e.message : "Não foi possível criar o canal.");
+    addVoiceChannel: (name, password) => {
+      const label = name.trim();
+      if (
+        !label ||
+        get().voiceChannels.some((ch) => ch.name.toLowerCase() === label.toLowerCase())
+      ) {
         return null;
       }
+      const id = `voz-${uid()}`;
+      const ch: VoiceChannel = {
+        id,
+        name: label,
+        type: "voice",
+        password: password.trim() || undefined,
+      };
+      const channels = [...get().voiceChannels, ch];
+      set((st) => ({
+        voiceChannels: channels,
+        voiceUsers: { ...st.voiceUsers, [id]: [] },
+        unlocked: [...st.unlocked, id],
+      }));
+      saveVoiceChannels(channels);
+      return id;
     },
 
     removeVoiceChannel: (id) => {
-      api.send({ t: "chan", action: "del", id });
+      if (!useAdmin.getState().authenticated) return;
+      if (!get().voiceChannels.some((ch) => ch.id === id)) return;
+      if (get().connectedVoiceId === id) get().leaveVoice();
+      const channels = get().voiceChannels.filter((ch) => ch.id !== id);
+      set((st) => {
+        const voiceUsers = { ...st.voiceUsers };
+        delete voiceUsers[id];
+        return {
+          voiceChannels: channels,
+          voiceUsers,
+          unlocked: st.unlocked.filter((unlockedId) => unlockedId !== id),
+          passwordPromptId: st.passwordPromptId === id ? null : st.passwordPromptId,
+        };
+      });
+      saveVoiceChannels(channels);
     },
 
     sendMessage: (content, attachment) => {
-      api.send({ t: "msg", channel: get().activeTextId, content, attachment });
+      const channelId = get().activeTextId;
+      if (!content && !attachment) return;
+      const id = uid();
+      const msg: Message = { id, authorId: "me", content, ts: Date.now(), attachment };
+      set((st) => ({
+        messages: { ...st.messages, [channelId]: [...(st.messages[channelId] ?? []), msg] },
+      }));
+      if (isOnline() && channelId === "geral") {
+        emitChat(content, attachment ?? null, id);
+      }
+    },
+
+    receive: (channelId, authorId, content) => {
+      if (authorId !== "me") playSound("message");
+      set((st) => ({
+        messages: {
+          ...st.messages,
+          [channelId]: [
+            ...(st.messages[channelId] ?? []),
+            { id: uid(), authorId, content, ts: Date.now() },
+          ],
+        },
+      }));
     },
 
     toggleReaction: (messageId, emoji) => {
-      api.send({ t: "react", messageId, emoji });
+      if (isOnline()) {
+        emitReaction(messageId, emoji);
+        return;
+      }
+      set((st) => {
+        const cid = st.activeTextId;
+        const list = (st.messages[cid] ?? []).map((m) => {
+          if (m.id !== messageId) return m;
+          const reactions = [...(m.reactions ?? [])];
+          const idx = reactions.findIndex((r) => r.emoji === emoji);
+          if (idx === -1) {
+            reactions.push({ emoji, count: 1, byMe: true });
+          } else {
+            const r = reactions[idx];
+            const count = r.byMe ? r.count - 1 : r.count + 1;
+            if (count <= 0) reactions.splice(idx, 1);
+            else reactions[idx] = { ...r, count, byMe: !r.byMe };
+          }
+          return { ...m, reactions };
+        });
+        return { messages: { ...st.messages, [cid]: list } };
+      });
     },
 
     resetSession: () => {
@@ -390,7 +541,8 @@ export const useStore = create<Store>((set, get) => {
       window.clearTimeout(toastTimer);
       set({
         ...useStore.getInitialState(),
-        iceservers: st.iceservers,
+        voiceChannels: st.voiceChannels,
+        voiceUsers: emptyVoiceUsers(st.voiceChannels),
       });
     },
 
@@ -483,30 +635,67 @@ export const useStore = create<Store>((set, get) => {
     closeContextMenu: () => set({ contextMenu: null }),
 
     setServerMute: (id, on) => {
-      api.send({ t: "admin", action: "mute", userId: get().me?.id && id === "me" ? get().me!.id : id, on });
+      if (!isAdmin() || id === "me") return;
+      if (isOnline()) {
+        emitAdmin("mute", { uid: id, on });
+        return;
+      }
+      set((st) => ({ flags: { ...st.flags, [id]: { ...st.flags[id], serverMuted: on } } }));
+      if (id === "me") applyMic();
     },
+
     setServerDeafen: (id, on) => {
-      api.send({ t: "admin", action: "deafen", userId: id === "me" ? get().me!.id : id, on });
+      if (!isAdmin() || id === "me") return;
+      if (isOnline()) {
+        emitAdmin("deafen", { uid: id, on });
+        return;
+      }
+      set((st) => ({ flags: { ...st.flags, [id]: { ...st.flags[id], serverDeafened: on } } }));
+      if (id === "me") applyMic();
     },
+
     moveToVoice: (id, channelId) => {
+      if (!isAdmin() || !get().voiceChannels.some((c) => c.id === channelId)) return;
       if (id === "me") {
         get().joinVoice(channelId);
         return;
       }
-      api.send({ t: "admin", action: "move", userId: id === "me" ? get().me!.id : id, channelId });
+      if (isOnline()) {
+        emitAdmin("move", { uid: id, channelId });
+        return;
+      }
+      set((st) => ({ voiceUsers: placeUser(st.voiceUsers, id, channelId) }));
     },
+
     disconnectFromVoice: (id) => {
+      if (!isAdmin()) return;
       if (id === "me") {
         get().leaveVoice();
         return;
       }
-      api.send({ t: "admin", action: "move", userId: id, channelId: null });
+      if (isOnline()) {
+        emitAdmin("disconnect", { uid: id });
+        return;
+      }
+      set((st) => ({ voiceUsers: placeUser(st.voiceUsers, id, null) }));
     },
+
     kickMember: (id) => {
-      api.send({ t: "admin", action: "kick", userId: id });
-      set({ contextMenu: null });
+      if (!isAdmin() || id === "me") return;
+      if (isOnline()) {
+        emitAdmin("kick", { uid: id });
+        return;
+      }
+      set((st) => {
+        const flags = { ...st.flags };
+        delete flags[id];
+        return {
+          members: st.members.filter((m) => m.id !== id),
+          voiceUsers: placeUser(st.voiceUsers, id, null),
+          flags,
+          contextMenu: null,
+        };
+      });
     },
   };
 });
-
-export { ME };

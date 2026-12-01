@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   ChevronDown,
   Hand,
@@ -15,8 +15,8 @@ import {
   Volume2,
 } from "lucide-react";
 import { useStore } from "../store";
-import { api } from "../api";
 import { useSettings } from "../settings";
+import { useRtc } from "../rtc";
 import { useFlagsFor, useMemberMenu, useRoster } from "../hooks";
 import type { Member, VoiceFlags } from "../types";
 import Avatar from "./Avatar";
@@ -118,6 +118,7 @@ function Ctrl({
 
 export default function CallView() {
   const { byId } = useRoster();
+  const remotes = useRtc((s) => s.remotes);
   const connectedVoiceId = useStore((s) => s.connectedVoiceId);
   const voiceChannels = useStore((s) => s.voiceChannels);
   const voiceUsers = useStore((s) => s.voiceUsers);
@@ -139,109 +140,6 @@ export default function CallView() {
   const micLevel = useStore((s) => s.micLevel);
   const animatedSpeak = useSettings((s) => s.animatedSpeak);
 
-  /* ------------------------- WebRTC mesh (voice) ------------------------- */
-  const onRtc = useStore((s) => s.onRtc);
-  const meId = useStore((s) => s.me?.id ?? "");
-  const iceservers = useStore((s) => s.iceservers);
-  const micStream = useStore((s) => s.micStream);
-  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const audioHostRef = useRef<HTMLDivElement>(null);
-
-  const ensurePeer = useCallback(
-    (remoteId: string) => {
-      if (!remoteId || remoteId === "me" || remoteId === meId || peersRef.current.has(remoteId)) return;
-      const pc = new RTCPeerConnection({ iceServers: iceservers });
-      const stream = useStore.getState().micStream;
-      stream?.getTracks().forEach((t) => pc.addTrack(t, stream));
-      pc.onicecandidate = (e) => {
-        if (e.candidate) api.send({ t: "rtc", to: remoteId, data: { candidate: e.candidate.toJSON() } });
-      };
-      pc.ontrack = (e) => {
-        let el = document.getElementById(`remote-audio-${remoteId}`) as HTMLAudioElement | null;
-        if (!el) {
-          el = document.createElement("audio");
-          el.id = `remote-audio-${remoteId}`;
-          el.autoplay = true;
-          audioHostRef.current?.appendChild(el);
-        }
-        el.srcObject = e.streams[0];
-      };
-      pc.onnegotiationneeded = async () => {
-        if (meId < remoteId) {
-          try {
-            await pc.setLocalDescription(await pc.createOffer());
-            api.send({ t: "rtc", to: remoteId, data: { sdp: pc.localDescription?.toJSON() } });
-          } catch (err) {
-            console.error(err);
-          }
-        }
-      };
-      peersRef.current.set(remoteId, pc);
-    },
-    [iceservers, meId]
-  );
-
-  // Create/close peer connections to match the voice roster.
-  useEffect(() => {
-    if (!connectedVoiceId) return;
-    const ids = (voiceUsers[connectedVoiceId] ?? []).filter((id) => id !== "me");
-    for (const id of ids) ensurePeer(id);
-    for (const [id, pc] of [...peersRef.current.entries()]) {
-      if (!ids.includes(id)) {
-        pc.close();
-        peersRef.current.delete(id);
-        document.getElementById(`remote-audio-${id}`)?.remove();
-      }
-    }
-  }, [voiceUsers, connectedVoiceId, ensurePeer]);
-
-  // Incoming signaling.
-  useEffect(() => {
-    return onRtc(async (m) => {
-      const from: string = m.from;
-      const data = m.data;
-      ensurePeer(from);
-      const pc = peersRef.current.get(from);
-      if (!pc) return;
-      try {
-        if (data.sdp) {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-          if (data.sdp.type === "offer") {
-            await pc.setLocalDescription(await pc.createAnswer());
-            api.send({ t: "rtc", to: from, data: { sdp: pc.localDescription?.toJSON() } });
-          }
-        } else if (data.candidate) {
-          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    });
-  }, [onRtc, ensurePeer]);
-
-  // Attach/replace mic tracks when the mic starts mid-call.
-  useEffect(() => {
-    if (!micStream) return;
-    for (const pc of peersRef.current.values()) {
-      for (const t of micStream.getTracks()) {
-        const sender = pc.getSenders().find((s) => s.track?.kind === t.kind);
-        if (sender) void sender.replaceTrack(t);
-        else pc.addTrack(t, micStream);
-      }
-    }
-  }, [micStream]);
-
-  // Tear down on unmount.
-  useEffect(() => {
-    const peers = peersRef.current;
-    const host = audioHostRef.current;
-    return () => {
-      peers.forEach((pc) => pc.close());
-      peers.clear();
-      host?.querySelectorAll("audio").forEach((a) => a.remove());
-    };
-  }, []);
-
   const ch = voiceChannels.find((c) => c.id === connectedVoiceId);
   if (!ch) return null;
 
@@ -249,7 +147,10 @@ export default function CallView() {
     .map((id) => byId.get(id))
     .filter((m): m is Member => !!m);
   const showScreen = screenOn && !!screenStream;
-  const total = people.length + (showScreen ? 1 : 0);
+  const remoteScreens = Object.entries(remotes).filter(
+    ([uid, r]) => !!r.screenStream && people.some((p) => p.id === uid)
+  );
+  const total = people.length + remoteScreens.length + (showScreen ? 1 : 0);
   const cols = total <= 1 ? "grid-cols-1" : total <= 4 ? "grid-cols-2" : "grid-cols-3";
   const avatarSize = total <= 1 ? 112 : 80;
 
@@ -288,6 +189,8 @@ export default function CallView() {
           {people.map((m) => {
             const isMe = m.id === "me";
             const f = flagsFor(m.id);
+            const remote = remotes[m.id];
+            const showRemoteCam = !isMe && remote?.cam && remote.stream.getVideoTracks().length > 0;
             return (
               <Tile
                 key={m.id}
@@ -298,6 +201,8 @@ export default function CallView() {
               >
                 {isMe && camOn && camStream ? (
                   <VideoFeed stream={camStream} mirror />
+                ) : showRemoteCam && remote ? (
+                  <VideoFeed stream={remote.stream} />
                 ) : (
                   <div className="flex h-full items-center justify-center">
                     <Avatar
@@ -310,11 +215,13 @@ export default function CallView() {
               </Tile>
             );
           })}
+          {remoteScreens.map(([uid, remote]) => (
+            <Tile key={`screen-${uid}`} name={`Tela de ${byId.get(uid)?.name ?? "alguém"}`}>
+              {remote.screenStream && <VideoFeed stream={remote.screenStream} />}
+            </Tile>
+          ))}
         </div>
       </div>
-
-      {/* Remote audio elements (created on demand by the WebRTC layer) */}
-      <div ref={audioHostRef} className="hidden" aria-hidden />
 
       {/* Controles */}
       <div className="flex shrink-0 justify-center pb-5 pt-2">

@@ -1,7 +1,11 @@
 import { useEffect } from "react";
-import { useAuth } from "./auth";
-import { useAdmin } from "./admin";
+import { useAuth, useMe } from "./auth";
+import { ADMIN_PASSWORD, useAdmin } from "./admin";
 import { useStore } from "./store";
+import { useNet } from "./net";
+import { bootstrapRealtime } from "./realtime";
+import { closeAllPeers } from "./rtc";
+import CallAudio from "./components/CallAudio";
 import AuthScreen from "./components/AuthScreen";
 import AdminPanel from "./components/AdminPanel";
 import Sidebar from "./components/Sidebar";
@@ -11,23 +15,13 @@ import PasswordModal from "./components/PasswordModal";
 import SettingsModal from "./components/SettingsModal";
 import UserMenu from "./components/UserMenu";
 
-/** Routes between login, admin panel and the room. Boots the saved session first. */
+/** Routes local users and the separate, temporary admin session. */
 export default function App() {
-  const booted = useAuth((s) => s.booted);
-  const boot = useAuth((s) => s.boot);
-  const ready = useStore((s) => s.ready);
   const isAdmin = useAdmin((s) => s.authenticated);
   const adminView = useAdmin((s) => s.view);
-
-  useEffect(() => {
-    void boot();
-  }, [boot]);
-
-  if (!booted || !ready) {
-    if (isAdmin && adminView === "panel") return <AdminPanel />;
-    return <AuthScreen />;
-  }
-  if (isAdmin && adminView === "panel") return <AdminPanel />;
+  const sessionUserId = useAuth((s) => s.sessionUserId);
+  if (isAdmin && (adminView === "panel" || !sessionUserId)) return <AdminPanel />;
+  if (!sessionUserId) return <AuthScreen />;
   return <Workspace />;
 }
 
@@ -39,6 +33,19 @@ function Workspace() {
   const drawer = useStore((s) => s.drawer);
   const setDrawer = useStore((s) => s.setDrawer);
   const toast = useStore((s) => s.toast);
+  const me = useMe();
+  const isAdmin = useAdmin((s) => s.authenticated);
+  const netUrl = useNet((s) => s.url);
+  const netEpoch = useNet((s) => s.epoch);
+
+  // Connects to the Node/Socket.IO server (Render) when a URL is configured.
+  useEffect(() => {
+    return bootstrapRealtime(me, isAdmin ? ADMIN_PASSWORD : undefined);
+  }, [me.name, me.avatar, me.color, isAdmin, netUrl, netEpoch]);
+
+  useEffect(() => {
+    if (!connectedVoiceId) closeAllPeers();
+  }, [connectedVoiceId]);
 
   return (
     <div className="flex h-full overflow-hidden bg-chat text-dtext">
@@ -51,6 +58,8 @@ function Workspace() {
       <main className="flex min-w-0 flex-1 flex-col">
         {view === "call" && connectedVoiceId ? <CallView /> : <ChatView />}
       </main>
+
+      <CallAudio />
 
       {passwordPromptId && <PasswordModal id={passwordPromptId} />}
       {settingsOpen && <SettingsModal />}

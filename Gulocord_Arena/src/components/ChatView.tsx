@@ -264,6 +264,7 @@ export default function ChatView() {
   const voiceChannels = useStore((s) => s.voiceChannels);
   const connectedVoiceId = useStore((s) => s.connectedVoiceId);
   const messages = useStore((s) => s.messages);
+  const serverOnline = useStore((s) => s.serverOnline);
   const camOn = useStore((s) => s.camOn);
   const screenOn = useStore((s) => s.screenOn);
   const toggleCam = useStore((s) => s.toggleCam);
@@ -345,6 +346,15 @@ export default function ChatView() {
         <span className="whitespace-nowrap text-[13px] text-faint">
           · {onlineCount} {onlineCount === 1 ? "pessoa online" : "pessoas online"}
         </span>
+        {serverOnline && (
+          <span
+            className="hidden items-center gap-1 whitespace-nowrap rounded bg-side px-2 py-0.5 text-[11px] font-semibold text-online sm:flex"
+            title="Conectado ao servidor em tempo real"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-online" />
+            servidor
+          </span>
+        )}
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import {
   ArrowRight,
   LockKeyhole,
@@ -11,7 +11,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { useAuth } from "../auth";
-import { useAdmin } from "../admin";
+import { ADMIN_USER_ID, useAdmin } from "../admin";
 import { useStore } from "../store";
 import Logo from "./Logo";
 
@@ -48,20 +48,17 @@ function NavButton({
 }
 
 export default function AdminPanel() {
-  const users = useAuth((s) => s.users);
+  const allUsers = useAuth((s) => s.users);
   const removeUser = useAuth((s) => s.removeUser);
-  const refreshUsers = useAuth((s) => s.refreshUsers);
   const logoutUser = useAuth((s) => s.logout);
-  const enterRoomAsAdmin = useAuth((s) => s.enterRoomAsAdmin);
+  const enterAsAdmin = useAuth((s) => s.enterAsAdmin);
   const logoutAdmin = useAdmin((s) => s.logout);
   const setAdminView = useAdmin((s) => s.setView);
+  // The reserved admin account is internal and cannot be deleted.
+  const users = allUsers.filter((u) => u.id !== ADMIN_USER_ID);
 
-  useEffect(() => {
-    void refreshUsers();
-  }, [refreshUsers]);
-
-  const enterRoom = async () => {
-    await enterRoomAsAdmin();
+  const enterRoom = () => {
+    enterAsAdmin();
     setAdminView("room");
   };
   const channels = useStore((s) => s.voiceChannels);

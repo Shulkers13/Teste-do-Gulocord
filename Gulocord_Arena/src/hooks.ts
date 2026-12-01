@@ -1,13 +1,14 @@
 import { useCallback, useMemo, type MouseEvent } from "react";
 import { useStore } from "./store";
+import { useMe } from "./auth";
 import type { Member, VoiceFlags } from "./types";
 
-/** Online members from the server, with the local account normalized to id "me". */
+/** All room members, with the logged-in user resolved to their real name and color. */
 export function useRoster() {
+  const me = useMe();
   const members = useStore((s) => s.members);
-  const me = useStore((s) => s.me);
   return useMemo(() => {
-    const all: Member[] = me ? [me, ...members.filter((m) => m.id !== "me")] : members;
+    const all: Member[] = members.map((m) => (m.id === "me" ? me : m));
     const byId = new Map(all.map((m) => [m.id, m] as const));
     return { all, byId };
   }, [members, me]);
@@ -42,6 +43,7 @@ export function useMemberMenu() {
       e.stopPropagation();
       let x = e.clientX;
       let y = e.clientY;
+      // Keyboard-triggered menus (Shift+F10 / menu key) report no pointer position.
       if (x === 0 && y === 0) {
         const rect = e.currentTarget.getBoundingClientRect();
         x = rect.left + 12;

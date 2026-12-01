@@ -1,142 +1,145 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { api } from "./api";
-import { useStore } from "./store";
-import { useAdmin } from "./admin";
 import type { Member } from "./types";
 import { ME } from "./data";
+import { ADMIN_USER_ID, useAdmin } from "./admin";
+import { useSettings } from "./settings";
 
-/** Current account as a room member (id "me" identifies the local session). */
-export function useMe(): Member {
-  return useStore((s) => s.me) ?? ME;
-}
+const randomHex = (bytes: number) => {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+};
+
+const COLORS = ["#5865f2", "#eb459e", "#23a55a", "#f0b232", "#ed4245", "#00b0f4", "#9b59b6"];
 
 export interface AuthUser {
   id: string;
   name: string;
   color: string;
   avatar?: string | null;
-  isAdmin?: boolean;
   createdAt: number;
 }
 
 interface AuthState {
-  token: string | null;
-  users: AuthUser[]; // admin list (server-driven)
-  booted: boolean;
-  /** Connects (if needed) and signs in with name + password. Creates the account if new. */
-  enter: (name: string, password: string, avatar?: string | null) => Promise<string | null>;
-  /** Admin panel login with the admin password. */
-  enterAdmin: (password: string) => Promise<string | null>;
-  /** After admin login: enter the room as the reserved admin account. */
-  enterRoomAsAdmin: () => Promise<string | null>;
+  users: AuthUser[];
+  sessionUserId: string | null;
+  /** Signs in with name and optional profile photo. Creates the account if the name is new. */
+  enter: (name: string, avatar?: string | null) => string | null;
+  /** Updates the profile photo of the currently signed-in account. */
   setAvatar: (avatar: string | null) => void;
-  removeUser: (id: string) => Promise<void>;
-  refreshUsers: () => Promise<void>;
+  /** Signs the authenticated admin into the room with the reserved admin account. */
+  enterAsAdmin: () => void;
+  removeUser: (id: string) => void;
   logout: () => void;
-  /** Restores a saved token session on app start. */
-  boot: () => Promise<void>;
 }
 
 export const useAuth = create<AuthState>()(
   persist(
     (set, get) => ({
-      token: null,
       users: [],
-      booted: false,
+      sessionUserId: null,
 
-      boot: async () => {
-        const token = get().token;
-        if (!token) {
-          set({ booted: true });
-          return;
-        }
-        try {
-          await api.connect();
-          const h = await api.request({ t: "auth", token });
-          useStore.getState().applyHello(h);
-          useAdmin.setState({ authenticated: !!h.admin });
-          set({ booted: true });
-        } catch {
-          set({ token: null, booted: true });
-        }
-        // Live admin user list
-        api.on("admin_users", (m) => set({ users: m.users }));
-      },
+      enter: (name, avatar) => {
+        const cleanName = name.trim();
+        if (cleanName.length < 2) return "O nome precisa ter pelo menos 2 caracteres.";
+        if (cleanName.toLowerCase() === "administrador") return "Este nome é reservado.";
 
-      enter: async (name, password, avatar) => {
-        try {
-          await api.connect();
-          const h = await api.request({ t: "auth", name, password, avatar });
-          useStore.getState().applyHello(h);
-          useAdmin.setState({ authenticated: !!h.admin });
-          set({ token: h.token, booted: true });
+        const existing = get().users.find(
+          (u) => u.name.toLowerCase() === cleanName.toLowerCase()
+        );
+
+        if (existing) {
+          if (existing.id === ADMIN_USER_ID) return "Este nome é reservado.";
+          const nextAvatar = avatar !== undefined ? avatar : (existing.avatar ?? null);
+          set((st) => ({
+            users: st.users.map((u) =>
+              u.id === existing.id ? { ...u, avatar: nextAvatar } : u
+            ),
+            sessionUserId: existing.id,
+          }));
+          useSettings.getState().update({ avatar: nextAvatar });
           return null;
-        } catch (e) {
-          return e instanceof Error ? e.message : "Falha no login.";
         }
-      },
 
-      enterAdmin: async (password) => {
-        try {
-          await api.connect();
-          const h = await api.request({ t: "auth", adminPassword: password });
-          useStore.getState().applyHello(h); // carrega canais/estado para o painel
-          useAdmin.setState({ authenticated: true, view: "panel" });
-          set({ booted: true, users: [] });
-          return null;
-        } catch (e) {
-          return e instanceof Error ? e.message : "Senha de administrador incorreta.";
-        }
-      },
-
-      enterRoomAsAdmin: async () => {
-        try {
-          const h = await api.request({ t: "auth", asAdmin: true });
-          useStore.getState().applyHello(h);
-          set({ token: h.token, booted: true });
-          return null;
-        } catch (e) {
-          return e instanceof Error ? e.message : "Falha ao entrar como admin.";
-        }
+        const nextAvatar = avatar ?? null;
+        const user: AuthUser = {
+          id: `u-${randomHex(8)}`,
+          name: cleanName,
+          color: COLORS[Math.floor(Math.random() * COLORS.length)],
+          avatar: nextAvatar,
+          createdAt: Date.now(),
+        };
+        set((st) => ({ users: [...st.users, user], sessionUserId: user.id }));
+        useSettings.getState().update({ avatar: nextAvatar });
+        return null;
       },
 
       setAvatar: (avatar) => {
-        api.send({ t: "profile", avatar });
+        const sid = get().sessionUserId;
+        if (sid) {
+          set((st) => ({
+            users: st.users.map((u) => (u.id === sid ? { ...u, avatar } : u)),
+          }));
+        }
+        useSettings.getState().update({ avatar });
       },
 
-      removeUser: async (id) => {
-        try {
-          await api.request({ t: "admin", action: "del_user", id });
-          set((st) => ({ users: st.users.filter((u) => u.id !== id) }));
-        } catch (e) {
-          console.error(e);
-        }
+      removeUser: (id) => {
+        if (!useAdmin.getState().authenticated || id === ADMIN_USER_ID) return;
+        const wasActive = get().sessionUserId === id;
+        set((st) => ({
+          users: st.users.filter((u) => u.id !== id),
+          sessionUserId: wasActive ? null : st.sessionUserId,
+        }));
+        if (wasActive) useSettings.getState().update({ avatar: null });
       },
 
-      refreshUsers: async () => {
-        try {
-          const r = await api.request({ t: "admin", action: "list" });
-          set({ users: r.users ?? [] });
-        } catch (e) {
-          console.error(e);
+      enterAsAdmin: () => {
+        if (!useAdmin.getState().authenticated) return;
+        let admin = get().users.find((u) => u.id === ADMIN_USER_ID);
+        if (!admin) {
+          admin = {
+            id: ADMIN_USER_ID,
+            name: "Administrador",
+            color: "#ed4245",
+            avatar: null,
+            createdAt: Date.now(),
+          };
+          set((st) => ({ users: [...st.users, admin!] }));
         }
+        set({ sessionUserId: ADMIN_USER_ID });
+        useSettings.getState().update({ avatar: admin.avatar ?? null });
       },
 
       logout: () => {
-        api.send({ t: "logout" });
-        try {
-          api.ws?.close();
-        } catch {}
-        set({ token: null, users: [] });
-        useAdmin.setState({ authenticated: false, view: "panel" });
-        useStore.getState().resetSession();
+        set({ sessionUserId: null });
+        useSettings.getState().update({ avatar: null });
       },
     }),
     {
-      name: "gulocord-auth",
+      name: "discord-clone-auth",
       storage: createJSONStorage(() => localStorage),
-      partialize: (s) => ({ token: s.token }),
     }
   )
 );
+
+// The admin flag lives only in memory, so a saved admin session must not survive a reload.
+if (useAuth.getState().sessionUserId === ADMIN_USER_ID) {
+  useAuth.setState({ sessionUserId: null });
+  useSettings.getState().update({ avatar: null });
+}
+
+/* ------------------------- current user as Member ------------------------ */
+/** Returns the logged-in user as a room member (id "me" identifies the local account). */
+export function useMe(): Member {
+  const user = useAuth((s) => s.users.find((u) => u.id === s.sessionUserId));
+  const name = user?.name;
+  const color = user?.color;
+  const avatar = user?.avatar ?? null;
+  return useMemo(
+    () => ({ ...ME, name: name ?? ME.name, color: color ?? ME.color, avatar }),
+    [name, color, avatar]
+  );
+}

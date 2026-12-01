@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import Logo from "./Logo";
 import { useAuth } from "../auth";
-import { useStore } from "../store";
+import { useAdmin } from "../admin";
 import { fileToAvatar } from "../utils/avatar";
 
 const inputCls =
@@ -27,16 +27,15 @@ export default function AuthScreen() {
   const [password, setPassword] = useState("");
   const [showPwd, setShowPwd] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
 
   const fileRef = useRef<HTMLInputElement>(null);
-  const members = useStore((s) => s.members);
+  const users = useAuth((s) => s.users);
   const enter = useAuth((s) => s.enter);
-  const enterAdmin = useAuth((s) => s.enterAdmin);
+  const loginAdmin = useAdmin((s) => s.login);
 
   const cleanName = name.trim();
   const matchedUser = cleanName
-    ? members.find((m) => m.name.toLowerCase() === cleanName.toLowerCase())
+    ? users.find((u) => u.id !== "admin" && u.name.toLowerCase() === cleanName.toLowerCase())
     : undefined;
   const previewPhoto = touchedPhoto ? photo : (matchedUser?.avatar ?? null);
 
@@ -69,18 +68,14 @@ export default function AuthScreen() {
     setTouchedPhoto(true);
   };
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    setLoading(true);
     if (mode === "admin") {
-      const err = await enterAdmin(password);
-      setLoading(false);
-      if (err) setError(err);
+      if (!loginAdmin(password)) setError("Senha de administrador incorreta.");
       return;
     }
-    const err = await enter(name, "", touchedPhoto ? photo : undefined);
-    setLoading(false);
+    const err = enter(name, touchedPhoto ? photo : undefined);
     if (err) setError(err);
   };
 
@@ -244,10 +239,9 @@ export default function AuthScreen() {
 
           <button
             type="submit"
-            disabled={processingPhoto || loading}
+            disabled={processingPhoto}
             className="flex w-full items-center justify-center gap-2 rounded bg-accent py-2.5 text-[15px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading && <Loader2 size={18} className="animate-spin" />}
             {mode === "admin" ? "Abrir painel admin" : "Entrar"}
           </button>
         </form>

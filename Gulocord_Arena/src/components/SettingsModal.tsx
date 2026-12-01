@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { Bell, BellOff, Camera, Clapperboard, Settings, Trash2, X } from "lucide-react";
+import { Bell, BellOff, Camera, Clapperboard, Plug, Server, Settings, Trash2, Unplug, X } from "lucide-react";
 import { useAuth, useMe } from "../auth";
 import { useStore } from "../store";
+import { useNet, setServerUrl, fetchHealth } from "../net";
+import { disconnectRealtime } from "../realtime";
 import { useRoster } from "../hooks";
 import { ACCENTS, useSettings, type NoiseMode, type TextSize, type Theme } from "../settings";
 import { fileToAvatar } from "../utils/avatar";
@@ -83,8 +85,28 @@ export default function SettingsModal() {
   const prefs = useSettings();
   const { update } = prefs;
 
+  const netUrl = useNet((s) => s.url);
+  const netStatus = useNet((s) => s.status);
+  const netError = useNet((s) => s.error);
+  const [urlInput, setUrlInput] = useState(netUrl);
+  const [health, setHealth] = useState<{ persistent: boolean; turnConfigured: boolean; connections: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+
+  useEffect(() => setUrlInput(netUrl), [netUrl]);
+  useEffect(() => {
+    if (netStatus !== "online") {
+      setHealth(null);
+      return;
+    }
+    let alive = true;
+    fetchHealth()
+      .then((h) => alive && setHealth({ persistent: h.persistent, turnConfigured: h.turnConfigured, connections: h.connections }))
+      .catch(() => alive && setHealth(null));
+    return () => {
+      alive = false;
+    };
+  }, [netStatus]);
 
   // Liga o microfone enquanto o painel estiver aberto (medidor e "ouvir microfone").
   useEffect(() => {
@@ -171,6 +193,84 @@ export default function SettingsModal() {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+          {/* Servidor / chamadas */}
+          <Section title="Servidor e chamadas">
+            <div className="flex items-center gap-2 text-[13px]">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  netStatus === "online"
+                    ? "bg-online"
+                    : netStatus === "connecting"
+                      ? "bg-idle"
+                      : netStatus === "error"
+                        ? "bg-dnd"
+                        : "bg-faint"
+                }`}
+              />
+              <span className="font-semibold text-dtext">
+                {netStatus === "online"
+                  ? "Conectado"
+                  : netStatus === "connecting"
+                    ? "Conectando…"
+                    : netStatus === "error"
+                      ? "Falha na conexão"
+                      : "Modo local (sem servidor)"}
+              </span>
+            </div>
+
+            <div className="mt-2 flex gap-2">
+              <input
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="https://sua-api.onrender.com"
+                aria-label="URL do servidor"
+                className="min-w-0 flex-1 rounded-md bg-input px-3 py-2 text-[13px] text-dtext placeholder-faint outline-none focus:ring-2 focus:ring-accent"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setServerUrl(urlInput);
+                  useNet.getState().set({ epoch: useNet.getState().epoch + 1 });
+                  showToast(urlInput.trim() ? "Conectando ao servidor…" : "Modo local ativado");
+                }}
+                className="flex shrink-0 items-center gap-1.5 rounded-md bg-accent px-3 py-2 text-[13px] font-semibold text-white hover:bg-accent-hover"
+              >
+                <Plug size={14} /> Conectar
+              </button>
+            </div>
+            {netStatus === "online" && (
+              <button
+                type="button"
+                onClick={() => {
+                  disconnectRealtime();
+                  showToast("Desconectado do servidor.");
+                }}
+                className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted hover:text-dtext"
+              >
+                <Unplug size={13} /> Desconectar
+              </button>
+            )}
+            {netError && <p className="mt-1.5 text-[12px] text-dnd">{netError}</p>}
+
+            {health && (
+              <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-faint">
+                <span className="inline-flex items-center gap-1">
+                  <Server size={12} />
+                  Neon: {health.persistent ? "conectado" : "memória (some ao reiniciar)"}
+                </span>
+                <span className={health.turnConfigured ? "text-online" : "text-idle"}>
+                  TURN: {health.turnConfigured ? "configurado" : "só STUN"}
+                </span>
+                <span>{health.connections} online</span>
+              </p>
+            )}
+
+            <p className="mt-2 text-[12px] leading-snug text-faint">
+              Cole a URL do backend no Render. Sem servidor, o app funciona só neste navegador.
+              Voz e vídeo usam WebRTC com o TURN configurado no servidor.
+            </p>
+          </Section>
+
           {/* Tema */}
           <Section title="Tema">
             <div className="grid grid-cols-3 gap-2">
