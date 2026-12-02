@@ -3,13 +3,12 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { findProject, npm, repositoryRoot, run } from "./project-layout.mjs";
+import { findProject, repositoryRoot, run } from "./project-layout.mjs";
 
 const { appDir, serverDir } = findProject();
 const staging = mkdtempSync(path.join(tmpdir(), "gulocord-package-"));
@@ -23,36 +22,26 @@ const copy = (source, destination) => {
 };
 
 try {
+  // Site: exatamente os arquivos visíveis em salas-chat/ no print.
   for (const file of ["index.html", "vite.config.ts", "tsconfig.json", "package.json", "package-lock.json"]) {
     if (!existsSync(path.join(appDir, file))) throw new Error(`Arquivo do site ausente: ${file}`);
     copy(path.join(appDir, file), path.join(appTarget, file));
   }
   copy(path.join(appDir, "src"), path.join(appTarget, "src"));
 
+  // Backend.
   for (const file of ["index.js", "db.js", "auth.js", "package.json", "package-lock.json", ".env.example"]) {
     if (!existsSync(path.join(serverDir, file))) throw new Error(`Arquivo do servidor ausente: ${file}`);
     copy(path.join(serverDir, file), path.join(appTarget, "server", file));
   }
 
-  const publicDir = path.join(appDir, "public");
-  if (existsSync(publicDir)) {
-    cpSync(publicDir, path.join(appTarget, "public"), {
-      recursive: true,
-      filter: (source) => {
-        const parts = path.relative(publicDir, source).split(path.sep);
-        return !parts.includes("downloads") && !parts.includes("node_modules") && !parts.includes(".env");
-      },
-    });
-  }
-
-  for (const file of ["render.yaml", ".gitignore", ".node-version", "README.md", "DEPLOY.md"]) {
-    copy(path.join(repositoryRoot, file), path.join(staging, file));
-  }
-  for (const file of ["project-layout.mjs", "render-build.mjs", "start-server.mjs", "check.mjs"]) {
-    copy(path.join(repositoryRoot, "scripts", file), path.join(staging, "scripts", file));
-  }
-  copy(path.join(repositoryRoot, ".github", "workflows", "build.yml"), path.join(staging, ".github", "workflows", "build.yml"));
+  // Pastas/arquivos da raiz mostrados no print.
+  copy(path.join(repositoryRoot, ".gitignore"), path.join(staging, ".gitignore"));
+  copy(path.join(repositoryRoot, ".node-version"), path.join(staging, ".node-version"));
   copy(path.join(repositoryRoot, ".node-version"), path.join(appTarget, ".node-version"));
+  copy(path.join(repositoryRoot, ".github", "workflows", "build.yml"), path.join(staging, ".github", "workflows", "build.yml"));
+  mkdirSync(path.join(staging, "android"), { recursive: true });
+  writeFileSync(path.join(staging, "android", ".gitkeep"), "");
 
   writeFileSync(path.join(appTarget, ".env.example"), [
     "# Site e API no mesmo servico: deixe vazio.",
@@ -60,39 +49,59 @@ try {
     "VITE_SERVER_URL=",
     "",
   ].join("\n"));
+
   writeFileSync(path.join(appTarget, "README.md"), [
-    "# Aplicativo GuloCord",
+    "# GuloCord - aplicativo",
     "",
-    "Esta pasta contem o site (src/) e o backend (server/).",
-    "Para publicar, use o package.json e o render.yaml um nivel acima.",
-    "Na raiz: npm run render:build; depois npm start.",
-    "Nao ha necessidade de mover arquivos ou enviar node_modules.",
+    "Esta pasta contem o site em src/ e o backend em server/.",
+    "Os comandos de publicacao ficam no package.json da raiz.",
+    "Nao mova src/ ou server/ para fora de salas-chat/.",
     "",
   ].join("\n"));
 
-  // npm generates both manifests/locks; the application dependencies stay unchanged.
-  npm(["pkg", "delete", "scripts.render:build", "scripts.start", "scripts.package:render"], appTarget);
-  npm(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], appTarget);
+  // Raiz: sem dependencias e sem pasta scripts. Os comandos usam npm --prefix.
+  writeFileSync(path.join(staging, "package.json"), JSON.stringify({
+    name: "gulocord-main",
+    version: "1.0.0",
+    private: true,
+    description: "GuloCord - site e servidor em salas-chat",
+    scripts: {
+      "render:build": "npm --prefix salas-chat ci && npm --prefix salas-chat/server ci --omit=dev && npm --prefix salas-chat run build",
+      build: "npm run render:build",
+      start: "cd salas-chat/server && node index.js",
+      dev: "npm --prefix salas-chat run dev"
+    },
+    engines: { node: "^20.19.0 || >=22.12.0" }
+  }, null, 2) + "\n");
 
-  npm(["init", "--yes"], staging);
-  npm(["pkg", "delete", "main", "scripts.test", "keywords", "author", "license"], staging);
-  npm(["pkg", "set", "name=gulocord-arena", "version=1.0.0", "type=module",
-    "description=GuloCord - site e servidor em salas-chat",
-    "scripts.build=node scripts/render-build.mjs",
-    "scripts.render:build=node scripts/render-build.mjs",
-    "scripts.start=node scripts/start-server.mjs",
-    "scripts.dev=npm --prefix salas-chat run dev",
-    "scripts.check=node scripts/check.mjs",
-    "engines.node=^20.19.0 || >=22.12.0",
-  ], staging);
-  npm(["pkg", "set", "--json", "private=true"], staging);
-  npm(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], staging);
+  writeFileSync(path.join(staging, "render.yaml"), [
+    "# Um Web Service serve site, API e WebSockets na mesma URL.",
+    "services:",
+    "  - type: web",
+    "    name: gulocord-arena",
+    "    runtime: node",
+    "    plan: free",
+    "    buildCommand: npm run render:build",
+    "    startCommand: npm start",
+    "    healthCheckPath: /api/health",
+    "    envVars:",
+    "      - key: NODE_VERSION",
+    "        value: \"22.16.0\"",
+    "      - key: DATABASE_URL",
+    "        sync: false",
+    "      - key: ADMIN_PASSWORD",
+    "        sync: false",
+    "      - key: TURN_URL",
+    "        sync: false",
+    "      - key: TURN_USERNAME",
+    "        sync: false",
+    "      - key: TURN_CREDENTIAL",
+    "        sync: false",
+    "",
+  ].join("\n"));
 
-  const releaseReadme = readFileSync(path.join(staging, "README.md"), "utf8").split("## Gerar novamente o ZIP")[0];
-  writeFileSync(path.join(staging, "README.md"), releaseReadme);
   mkdirSync(outputDir, { recursive: true });
   rmSync(output, { force: true });
-  // ZIP entries start at the repository root, not at a third wrapping directory.
   run("python3", ["-c", [
     "import pathlib, sys, zipfile",
     "root = pathlib.Path(sys.argv[1])",

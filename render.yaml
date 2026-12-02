@@ -1,5 +1,5 @@
 # Um Web Service serve o site, a API e os WebSockets na mesma URL.
-# Os scripts localizam salas-chat/ e instalam os DOIS package.json.
+# O package.json da raiz instala salas-chat/ e salas-chat/server/.
 services:
   - type: web
     name: gulocord-arena
