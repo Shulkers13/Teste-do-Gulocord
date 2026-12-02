@@ -1,19 +1,26 @@
-# Um único Web Service. O package.json da raiz repassa tudo para salas-chat/.
-# Funciona com Root Directory vazio (o normal) ou com Root Directory = salas-chat.
+# Estrutura plana (a que está funcionando): package.json na RAIZ,
+# com server/ e src/ ao lado. NUNCA aponte o Root Directory para `src`.
 services:
+  # ------------------------------- Backend -------------------------------
   - type: web
-    name: gulocord
+    name: gulocord-api
     runtime: node
-    plan: free
+    rootDir: server
+    plan: starter
+    # Instala SOMENTE as dependências do backend (express, socket.io, pg...).
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
-        value: "22"
+        value: "20"
+      - key: PORT
+        sync: false
       - key: ADMIN_PASSWORD
         sync: false
       - key: DATABASE_URL
+        sync: false
+      - key: CLIENT_ORIGIN
         sync: false
       - key: TURN_URL
         sync: false
@@ -21,3 +28,23 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      # Alternativa ao TURN estático:
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+
+  # ------------------------------ Frontend -------------------------------
+  - type: web
+    name: gulocord-web
+    runtime: static
+    # Sem rootDir: usa a raiz do repositório
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_SERVER_URL
+        value: https://gulocord-api.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
