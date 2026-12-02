@@ -1,11 +1,11 @@
-# Um Web Service serve o site, a API e os WebSockets na mesma URL.
-# O package.json da raiz instala salas-chat/ e salas-chat/server/.
+# Um Web Service serve site, API e Socket.IO na mesma URL.
+# start.mjs prepara o build se o Render so executou "npm install".
 services:
   - type: web
     name: gulocord-arena
     runtime: node
     plan: free
-    buildCommand: npm run render:build
+    buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
