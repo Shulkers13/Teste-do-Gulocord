@@ -1,0 +1,23 @@
+# Um Web Service serve o site, a API e os WebSockets na mesma URL.
+# Os scripts localizam salas-chat/ e instalam os DOIS package.json.
+services:
+  - type: web
+    name: gulocord-arena
+    runtime: node
+    plan: free
+    buildCommand: npm run render:build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.16.0"
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TURN_URL
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
