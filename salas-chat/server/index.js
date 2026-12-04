@@ -18,6 +18,8 @@ import {
   listDmConversations,
   insertMessage,
   toggleReaction,
+  getMessageById,
+  deleteMessageById,
   setUserAvatar,
 } from "./db.js";
 import { registerAuthRoutes, userFromToken, tokenHashOf } from "./auth.js";
@@ -442,14 +444,25 @@ io.on("connection", async (socket) => {
 
   const cleanAttachment = (raw) => {
     if (!raw || typeof raw !== "object") return null;
-    if (typeof raw.dataUrl !== "string" || !raw.dataUrl.startsWith("data:")) return null;
-    if (raw.dataUrl.length > 17 * 1024 * 1024) return null;
+    let dataUrl = null;
+    if (typeof raw.dataUrl === "string" && raw.dataUrl.startsWith("data:")) {
+      if (raw.dataUrl.length > 17 * 1024 * 1024) return null;
+      dataUrl = raw.dataUrl;
+    }
+    let url;
+    if (typeof raw.url === "string" && raw.url.startsWith("https://") && raw.url.length <= 2048) {
+      url = raw.url;
+    }
+    if (!dataUrl && !url) return null;
+    const durationSec = Number(raw.durationSec);
     return {
-      kind: raw.kind === "image" ? "image" : "file",
+      kind: raw.kind === "image" || raw.kind === "audio" ? raw.kind : "file",
       name: String(raw.name ?? "arquivo").slice(0, 180),
       mime: String(raw.mime ?? "application/octet-stream").slice(0, 120),
       size: Number(raw.size) || 0,
-      dataUrl: raw.dataUrl,
+      ...(dataUrl ? { dataUrl } : {}),
+      ...(url ? { url } : {}),
+      ...(Number.isFinite(durationSec) ? { durationSec: Math.max(0, Math.min(3600, Math.round(durationSec))) } : {}),
     };
   };
 
@@ -498,6 +511,39 @@ io.on("connection", async (socket) => {
       if (reactions) io.emit("chat:reactions", { id, reactions });
     } catch (err) {
       console.error("[chat] reação:", err.message);
+    }
+  });
+
+  socket.on("chat:delete", async ({ id } = {}, ack) => {
+    try {
+      const messageId = String(id ?? "");
+      if (!messageId) return ack?.({ error: "Mensagem inválida." });
+
+      const message = await getMessageById(messageId);
+      if (!message) return ack?.({ error: "Mensagem não encontrada." });
+      if (message.kind === "system") {
+        return ack?.({ error: "Avisos do sistema não podem ser apagados." });
+      }
+
+      const channel = message.channel;
+      const isDm = channel.startsWith("dm:");
+      if (isDm && !dmPeerFromChannel(channel, profile.uid)) {
+        return ack?.({ error: "Você não participa desta conversa." });
+      }
+
+      const isAuthor = String(message.authorId ?? "") === profile.uid;
+      if (!isAuthor && !profile.admin) {
+        return ack?.({ error: "Você só pode apagar as suas mensagens." });
+      }
+
+      await deleteMessageById(messageId);
+      const deleted = { id: messageId, channel, deletedBy: profile.uid };
+      if (isDm) emitToUsers(channel, profile.uid, "chat:deleted", deleted);
+      else io.emit("chat:deleted", deleted);
+      ack?.({ ok: true, ...deleted });
+    } catch (err) {
+      console.error("[chat] apagar:", err.message);
+      ack?.({ error: "Não foi possível apagar a mensagem." });
     }
   });
 

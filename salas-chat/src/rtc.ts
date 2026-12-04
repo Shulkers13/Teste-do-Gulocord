@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { emitMedia, emitSignal, fetchIceServers, getSocket } from "./net";
+import { screenShareProfile } from "./screenShare";
+import { useSettings } from "./settings";
 
 export interface RemotePeer {
   /** Áudio remoto + câmera (quando ligada). */
@@ -139,7 +141,7 @@ function createPeer(uid: string): Peer {
   const sync = localProvider();
   void swap(peer.senders.audio, sync.mic?.getAudioTracks()[0] ?? null);
   void swap(peer.senders.cam, sync.cam?.getVideoTracks()[0] ?? null);
-  void swap(peer.senders.screen, sync.screen?.getVideoTracks()[0] ?? null);
+  void swapScreen(peer.senders.screen, sync.screen?.getVideoTracks()[0] ?? null);
   emitMedia(uid, { cam: !!sync.cam, screen: !!sync.screen });
   return peer;
 }
@@ -150,6 +152,40 @@ async function swap(sender: RTCRtpSender, track: MediaStreamTrack | null) {
   } catch (err) {
     console.warn("[rtc] replaceTrack:", err);
   }
+}
+
+async function applyScreenSenderLimits(sender: RTCRtpSender) {
+  const track = sender.track;
+  if (!track || track.readyState !== "live") return;
+  try {
+    const params = sender.getParameters();
+    // Encodings may not exist yet while the peer is negotiating.
+    if (!params.encodings?.length) return;
+    const profile = screenShareProfile(useSettings.getState());
+    const { width = profile.width, height = profile.height } = track.getSettings();
+    const scale = Math.max(1, width / profile.width, height / profile.height);
+    if (params.encodings.every((e) =>
+      e.maxBitrate === profile.maxBitrate && e.maxFramerate === profile.fps &&
+      (e.scaleResolutionDownBy ?? 1) === scale
+    )) return;
+    for (const encoding of params.encodings) {
+      encoding.maxBitrate = profile.maxBitrate;
+      encoding.maxFramerate = profile.fps;
+      encoding.scaleResolutionDownBy = scale;
+    }
+    await sender.setParameters(params);
+  } catch {
+    // Browser support for encoder controls varies; the capture limits still apply.
+  }
+}
+
+async function swapScreen(sender: RTCRtpSender, track: MediaStreamTrack | null) {
+  await swap(sender, track);
+  if (track && sender.track === track) await applyScreenSenderLimits(sender);
+}
+
+export function refreshScreenShareSenders() {
+  for (const peer of peers.values()) void applyScreenSenderLimits(peer.senders.screen);
 }
 
 /**
@@ -174,7 +210,7 @@ export function syncLocalTracks() {
   for (const [uid, peer] of peers) {
     void swap(peer.senders.audio, media.mic?.getAudioTracks()[0] ?? null);
     void swap(peer.senders.cam, media.cam?.getVideoTracks()[0] ?? null);
-    void swap(peer.senders.screen, media.screen?.getVideoTracks()[0] ?? null);
+    void swapScreen(peer.senders.screen, media.screen?.getVideoTracks()[0] ?? null);
     emitMedia(uid, { cam: !!media.cam, screen: !!media.screen });
   }
 }
@@ -259,6 +295,7 @@ export async function handleSignal(from: string, data: { description?: RTCSessio
         await pc.setLocalDescription();
         if (pc.localDescription) emitSignal(from, { description: pc.localDescription.toJSON() });
       }
+      void applyScreenSenderLimits(peer.senders.screen);
     } else if (data.candidate) {
       await pc.addIceCandidate(data.candidate);
     }

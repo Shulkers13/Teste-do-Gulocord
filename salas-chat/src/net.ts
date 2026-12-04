@@ -201,6 +201,23 @@ export function emitReaction(id: string, emoji: string) {
   socket?.emit("chat:react", { id, emoji });
 }
 
+export function emitDeleteMessage(
+  id: string,
+  channel: string,
+  ack: (res: { ok?: boolean; error?: string }) => void
+) {
+  if (!socket) return ack({ error: "Sem conexão com o servidor." });
+  socket
+    .timeout(8000)
+    .emit(
+      "chat:delete",
+      { id, channel },
+      (err: Error | null, res: { ok?: boolean; error?: string }) => {
+        ack(err ? { error: "O servidor não respondeu. Tente de novo." } : res);
+      }
+    );
+}
+
 export function emitVoiceJoin(channelId: string) {
   socket?.emit("voice:join", channelId);
 }

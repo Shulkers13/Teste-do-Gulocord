@@ -122,6 +122,10 @@ export function bootstrapRealtime(profile: Member, adminPassword?: string, token
     useStore.getState().applyServerReactions(id, reactions ?? {});
   });
 
+  socket.on("chat:deleted", ({ id, channel }: { id: string; channel: string }) => {
+    useStore.getState().applyServerDeletion({ id, channel: channel ?? "geral" });
+  });
+
   /* ---------------------------- private calls ---------------------------- */
   socket.on("call:incoming", (call: IncomingCall) => {
     const st = useStore.getState();
@@ -185,7 +189,11 @@ export function bootstrapRealtime(profile: Member, adminPassword?: string, token
     if (s.status !== "online") {
       teardownRtc();
       // A ringing call cannot be answered without the server.
-      if (useStore.getState().incomingCall) useStore.getState().setIncomingCall(null);
+      const st = useStore.getState();
+      if (st.incomingCall) st.setIncomingCall(null);
+      if (st.outgoingCall && !st.outgoingCall.accepted) {
+        st.endPrivateCall(st.outgoingCall.channel, "A conexão caiu antes de a chamada ser atendida.");
+      }
     }
   });
   cleanups.push(unsubStatus);

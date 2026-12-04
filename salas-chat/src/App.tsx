@@ -5,6 +5,7 @@ import { useStore } from "./store";
 import { useNet } from "./net";
 import { bootstrapRealtime } from "./realtime";
 import { closeAllPeers } from "./rtc";
+import { bindSoundEffects } from "./sounds";
 import CallAudio from "./components/CallAudio";
 import PrivateChat from "./components/PrivateChat";
 import IncomingCall from "./components/IncomingCall";
@@ -23,6 +24,7 @@ export default function App() {
   const isAdmin = useAdmin((s) => s.authenticated);
   const adminView = useAdmin((s) => s.view);
   const sessionUserId = useAuth((s) => s.sessionUserId);
+  useEffect(bindSoundEffects, []);
   if (isAdmin && (adminView === "panel" || !sessionUserId)) return <AdminPanel />;
   if (!sessionUserId) return <AuthScreen />;
   return <Workspace />;

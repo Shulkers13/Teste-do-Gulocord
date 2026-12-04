@@ -2,7 +2,6 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Phone, PhoneOff, Video } from "lucide-react";
 import { useStore } from "../store";
-import { startLoop } from "../sounds";
 import Avatar from "./Avatar";
 
 /** Full-screen ring shown to the person being called from a DM. */
@@ -13,15 +12,11 @@ export default function IncomingCall() {
 
   useEffect(() => {
     if (!call) return;
-    const stop = startLoop("ring");
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") decline();
     };
     document.addEventListener("keydown", onKey);
-    return () => {
-      stop();
-      document.removeEventListener("keydown", onKey);
-    };
+    return () => document.removeEventListener("keydown", onKey);
   }, [call, decline]);
 
   if (!call) return null;

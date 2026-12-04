@@ -332,6 +332,7 @@ const previewOf = (m) => {
   const text = String(m.content ?? "").trim();
   if (text) return text.slice(0, 140);
   const att = m.attachment;
+  if (att?.kind === "audio") return `🎤 Mensagem de voz`;
   if (att) return `📎 ${att.name ?? "arquivo"}`;
   return "";
 };
@@ -413,6 +414,30 @@ export async function listDmConversations(uid, lastRead = {}) {
       unread: unreadBy.get(r.channel) ?? 0,
     };
   });
+}
+
+export async function getMessageById(messageId) {
+  if (!persistent) {
+    const m = mem.messages.find((x) => x.id === messageId);
+    return m ? { id: m.id, channel: m.channel, authorId: m.author_id, kind: m.kind ?? "text" } : null;
+  }
+  const { rows } = await pool.query(
+    "SELECT id, channel, author_id, kind FROM gc_messages WHERE id = $1",
+    [messageId]
+  );
+  const m = rows[0];
+  return m ? { id: m.id, channel: m.channel, authorId: m.author_id, kind: m.kind ?? "text" } : null;
+}
+
+export async function deleteMessageById(messageId) {
+  if (!persistent) {
+    const index = mem.messages.findIndex((x) => x.id === messageId);
+    if (index === -1) return false;
+    mem.messages.splice(index, 1);
+    return true;
+  }
+  const { rowCount } = await pool.query("DELETE FROM gc_messages WHERE id = $1", [messageId]);
+  return rowCount > 0;
 }
 
 export async function toggleReaction(messageId, uid, emoji) {

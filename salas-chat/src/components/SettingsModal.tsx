@@ -7,8 +7,10 @@ import { useNet, setServerUrl, fetchHealth } from "../net";
 import { disconnectRealtime } from "../realtime";
 import { useRoster } from "../hooks";
 import { ACCENTS, useSettings, type NoiseMode, type TextSize, type Theme } from "../settings";
+import { playSound, unlockSoundEffects } from "../sounds";
 import { fileToAvatar } from "../utils/avatar";
 import Avatar from "./Avatar";
+import { ScreenShareOptions } from "./ScreenShareControls";
 
 const THEMES: { id: Theme; label: string; swatch: string }[] = [
   { id: "auto", label: "Automático", swatch: "linear-gradient(135deg, #f2f3f5 50%, #1e1f22 50%)" },
@@ -273,6 +275,13 @@ export default function SettingsModal() {
             </p>
           </Section>
 
+          <Section title="Transmissão de tela">
+            <ScreenShareOptions />
+            <p className="mt-2 text-[12px] text-muted">
+              As preferências são salvas neste navegador e podem ser ajustadas durante o compartilhamento.
+            </p>
+          </Section>
+
           {/* Tema */}
           <Section title="Tema">
             <div className="grid grid-cols-3 gap-2">
@@ -353,13 +362,30 @@ export default function SettingsModal() {
 
           {/* Efeitos sonoros */}
           <Section title="Efeitos sonoros">
-            <Chip
-              onClick={() => update({ sounds: !prefs.sounds })}
-              className="w-full bg-accent text-white hover:bg-accent-hover"
-            >
-              {prefs.sounds ? <Bell size={16} /> : <BellOff size={16} />}
-              Sons: {prefs.sounds ? "ligados" : "desligados"}
-            </Chip>
+            <div className="flex flex-wrap gap-2">
+              <Chip
+                onClick={() => {
+                  update({ sounds: !prefs.sounds });
+                  if (!prefs.sounds) unlockSoundEffects();
+                }}
+                className="flex-1 bg-accent text-white hover:bg-accent-hover"
+              >
+                {prefs.sounds ? <Bell size={16} /> : <BellOff size={16} />}
+                Sons: {prefs.sounds ? "ligados" : "desligados"}
+              </Chip>
+              <button
+                type="button"
+                disabled={!prefs.sounds}
+                onClick={() => {
+                  unlockSoundEffects();
+                  playSound("message");
+                }}
+                className="rounded-md bg-input px-3 py-2 text-sm font-semibold text-dtext hover:bg-hover disabled:opacity-50"
+              >
+                Testar som
+              </button>
+            </div>
+            <p className="mt-2 text-[12px] text-muted">Toques de chamadas privadas e avisos de novas mensagens no geral e nas DMs.</p>
           </Section>
 
           {/* Saída de áudio */}

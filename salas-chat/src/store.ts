@@ -12,14 +12,17 @@ import { uid } from "./utils/format";
 import { startMic, stopMic, updateLive, type MicOptions } from "./audio";
 import { useSettings } from "./settings";
 import { useAdmin } from "./admin";
-import { playSound } from "./sounds";
+import { playSound, unlockSoundEffects } from "./sounds";
 import { dmChannel } from "./dm";
+import { refreshScreenShareSenders } from "./rtc";
+import { screenCaptureConstraints, screenShareProfile, type ScreenSharePreferences } from "./screenShare";
 import {
   emitAdmin,
   emitCallDecline,
   emitCallStart,
   emitChat,
   emitCreateVoice,
+  emitDeleteMessage,
   emitDeleteVoice,
   emitReaction,
   emitSpeaking,
@@ -112,8 +115,10 @@ interface Store {
   deafened: boolean;
   camOn: boolean;
   screenOn: boolean;
+  screenStarting: boolean;
   camStream: MediaStream | null;
   screenStream: MediaStream | null;
+  hiddenScreenViews: string[];
   micStream: MediaStream | null;
   micLevel: number;
   previewing: boolean;
@@ -149,6 +154,7 @@ interface Store {
   applyHistory: (list: ServerMessage[], channel?: string) => void;
   applyChat: (raw: ServerMessage) => void;
   applyServerReactions: (id: string, raw: Record<string, string[]>) => void;
+  applyServerDeletion: (payload: { id: string; channel: string }) => void;
   applyServerChannels: (list: Array<{ id: string; name: string; password?: string; fixed?: boolean }>) => void;
 
   setView: (view: View) => void;
@@ -167,11 +173,14 @@ interface Store {
   sendMessage: (content: string, attachment?: Attachment, channel?: string) => void;
   receive: (channelId: string, authorId: string, content: string) => void;
   toggleReaction: (messageId: string, emoji: string) => void;
+  deleteMessage: (messageId: string, channel?: string) => void;
   resetSession: () => void;
   toggleMic: () => void;
   toggleDeafen: () => void;
   toggleCam: () => Promise<void>;
   toggleScreen: () => Promise<void>;
+  toggleScreenView: (ownerId: string) => void;
+  setScreenSharePreferences: (patch: Partial<ScreenSharePreferences>) => void;
   startPreview: () => void;
   stopPreview: () => void;
   restartMic: () => Promise<void>;
@@ -217,7 +226,8 @@ function saveRead(uid: string | null, channel: string, ts = Date.now()) {
 
 /** Inbox preview for a message (text, attachment name or call notice). */
 const previewText = (content: string, attachment?: Attachment | null) =>
-  content.trim().slice(0, 140) || (attachment ? `📎 ${attachment.name}` : "");
+  content.trim().slice(0, 140) ||
+  (attachment?.kind === "audio" ? "🎤 Mensagem de voz" : attachment ? `📎 ${attachment.name}` : "");
 
 /** The other participant of a DM channel "dm:<a>:<b>". */
 const dmPeerOf = (channel: string, meUid: string | null) =>
@@ -350,9 +360,46 @@ export const useStore = create<Store>((set, get) => {
     if (isOpen) {
       saveRead(st.serverUid, channel);
     } else if (fromPeer && !isSystem && !local) {
-      playSound("message");
-      get().showToast(`💬 Nova mensagem de ${peerName}`);
+      get().showToast(`Nova mensagem de ${peerName}`);
     }
+  };
+
+  /** Removes a message locally and refreshes the DM preview when needed. */
+  const removeStoredMessage = (channel: string, messageId: string) => {
+    const st = get();
+    const current = st.messages[channel] ?? [];
+    if (!current.some((m) => m.id === messageId)) return false;
+
+    const remaining = current.filter((m) => m.id !== messageId);
+    set((s) => ({ messages: { ...s.messages, [channel]: remaining } }));
+
+    if (!channel.startsWith("dm:")) return true;
+    const summary = get().dmIndex[channel];
+    if (!summary) return true;
+
+    const latest = remaining.filter((m) => m.kind !== "system").at(-1);
+    if (!latest) {
+      set((s) => {
+        const dmIndex = { ...s.dmIndex };
+        delete dmIndex[channel];
+        return { dmIndex };
+      });
+      return true;
+    }
+
+    set((s) => ({
+      dmIndex: {
+        ...s.dmIndex,
+        [channel]: {
+          ...summary,
+          lastText: previewText(latest.content, latest.attachment),
+          lastTs: latest.ts,
+          lastFromMe: latest.authorId === "me",
+          unread: s.dmPeerId === summary.peerId ? 0 : summary.unread,
+        },
+      },
+    }));
+    return true;
   };
 
   /** Adds the hidden 1:1 call channel locally so the call screen can render it. */
@@ -401,6 +448,35 @@ export const useStore = create<Store>((set, get) => {
     }
   };
 
+  let screenRequest = 0;
+  let screenChange = 0;
+  let screenUpdates = Promise.resolve();
+
+  const stopScreenShare = () => {
+    screenRequest++;
+    stopStream(get().screenStream);
+  };
+
+  const updateActiveScreenShare = () => {
+    const stream = get().screenStream;
+    const track = stream?.getVideoTracks()[0];
+    if (!track) return;
+    const change = ++screenChange;
+    const isCurrent = () => change === screenChange && get().screenStream === stream && track.readyState === "live";
+    // Serialize changes so a slower browser cannot apply an old selection last.
+    screenUpdates = screenUpdates.then(async () => {
+      if (!isCurrent()) return;
+      const profile = screenShareProfile(useSettings.getState());
+      try {
+        if ("contentHint" in track) track.contentHint = profile.fps === 60 ? "motion" : "detail";
+        await track.applyConstraints(screenCaptureConstraints(profile));
+      } catch {
+        if (isCurrent()) get().showToast("O navegador limitou a captura. A transmissão continua ativa.");
+      }
+      if (isCurrent()) refreshScreenShareSenders();
+    });
+  };
+
   return {
     members: [ME],
     textChannels: TEXT_CHANNELS,
@@ -421,8 +497,10 @@ export const useStore = create<Store>((set, get) => {
     deafened: false,
     camOn: false,
     screenOn: false,
+    screenStarting: false,
     camStream: null,
     screenStream: null,
+    hiddenScreenViews: [],
     micStream: null,
     micLevel: 0,
     previewing: false,
@@ -482,6 +560,7 @@ export const useStore = create<Store>((set, get) => {
         get().showToast("Você já está ligando para alguém.");
         return;
       }
+      unlockSoundEffects();
       emitCallStart(peerId, video, (res) => {
         if (!res?.ok || !res.channel) {
           get().showToast(res?.error || "Não foi possível ligar agora.");
@@ -577,6 +656,7 @@ export const useStore = create<Store>((set, get) => {
       const meUid = get().serverUid;
       const authorId = raw.authorId === meUid ? "me" : (raw.authorId ?? "sistema");
       const channel = raw.channel ?? "geral";
+      const isNew = !get().messages[channel]?.some((message) => message.id === raw.id);
       const message: Message = {
         id: raw.id,
         authorId,
@@ -592,7 +672,6 @@ export const useStore = create<Store>((set, get) => {
       };
       set((st) => {
         const current = st.messages[channel] ?? [];
-        const exists = current.some((m) => m.id === message.id);
         // Marcadores de sistema não criam um "membro fantasma".
         const isSystem = message.kind === "system";
         const members =
@@ -612,14 +691,14 @@ export const useStore = create<Store>((set, get) => {
           members,
           messages: {
             ...st.messages,
-            [channel]: exists
-              ? current.map((m) => (m.id === message.id ? message : m))
-              : [...current, message],
+            [channel]: isNew ? [...current, message] : current.map((m) => (m.id === message.id ? message : m)),
           },
         };
       });
 
+      if (!isNew) return;
       if (channel.startsWith("dm:")) updateDmIndex(channel, message, raw, false);
+      if (raw.authorId && authorId !== "me" && message.kind !== "system") playSound("message");
     },
 
     applyServerChannels: (list) => {
@@ -667,6 +746,10 @@ export const useStore = create<Store>((set, get) => {
       }));
     },
 
+    applyServerDeletion: (payload: { id: string; channel: string }) => {
+      removeStoredMessage(payload.channel || "geral", payload.id);
+    },
+
     setView: (view) => set({ view }),
     setDrawer: (drawer) => set({ drawer }),
     setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
@@ -706,16 +789,20 @@ export const useStore = create<Store>((set, get) => {
         nextChannels = nextChannels.filter((c) => c.id !== previous.id);
       }
       if (!isOnline()) saveVoiceChannels(nextChannels);
+      const switchingCalls = st.connectedVoiceId !== null;
+      if (switchingCalls) stopScreenShare();
       set({
         voiceUsers: nextUsers,
         voiceChannels: nextChannels,
         connectedVoiceId: id,
+        hiddenScreenViews: [],
+        ...(switchingCalls ? { screenOn: false, screenStream: null, screenStarting: false } : {}),
         view: "call",
         drawer: false,
         passwordPromptId: null,
         outgoingCall: st.outgoingCall?.channel === id ? st.outgoingCall : null,
       });
-      playSound("join");
+      if (!ch.private || st.outgoingCall?.channel !== id) playSound("join");
       if (!ch.private) get().showToast(`Você entrou em ${ch.name}`);
       lastSentSpeaking = null;
       if (isOnline()) emitVoiceJoin(id);
@@ -726,7 +813,7 @@ export const useStore = create<Store>((set, get) => {
       const st = get();
       if (!st.connectedVoiceId) return;
       stopStream(st.camStream);
-      stopStream(st.screenStream);
+      stopScreenShare();
       stopMic();
       if (isOnline()) emitVoiceLeave();
       lastSentSpeaking = null;
@@ -748,8 +835,10 @@ export const useStore = create<Store>((set, get) => {
         view: "chat",
         camOn: false,
         screenOn: false,
+        screenStarting: false,
         camStream: null,
         screenStream: null,
+        hiddenScreenViews: [],
         micStream: null,
         micLevel: 0,
       });
@@ -882,6 +971,27 @@ export const useStore = create<Store>((set, get) => {
       }));
     },
 
+    deleteMessage: (messageId, channel) => {
+      const channelId = channel ?? get().activeTextId;
+      const message = (get().messages[channelId] ?? []).find((m) => m.id === messageId);
+      if (!message || message.kind === "system") return;
+
+      if (message.authorId !== "me" && !isAdmin()) {
+        get().showToast("Você só pode apagar as suas mensagens.");
+        return;
+      }
+
+      removeStoredMessage(channelId, messageId);
+
+      if (isOnline() && (channelId === "geral" || channelId.startsWith("dm:"))) {
+        emitDeleteMessage(messageId, channelId, (res) => {
+          if (!res?.ok) {
+            get().showToast(res?.error || "Não foi possível apagar a mensagem.");
+          }
+        });
+      }
+    },
+
     toggleReaction: (messageId, emoji) => {
       if (isOnline()) {
         emitReaction(messageId, emoji);
@@ -910,7 +1020,7 @@ export const useStore = create<Store>((set, get) => {
     resetSession: () => {
       const st = get();
       stopStream(st.camStream);
-      stopStream(st.screenStream);
+      stopScreenShare();
       stopMic();
       window.clearTimeout(toastTimer);
       set({
@@ -950,6 +1060,10 @@ export const useStore = create<Store>((set, get) => {
         set({ camOn: false, camStream: null });
         return;
       }
+      if (!st.connectedVoiceId) {
+        get().showToast("Entre em uma call para ligar a câmera.");
+        return;
+      }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: 640, height: 360 },
@@ -962,20 +1076,57 @@ export const useStore = create<Store>((set, get) => {
 
     toggleScreen: async () => {
       const st = get();
-      if (st.screenOn) {
-        stopStream(st.screenStream);
+      if (st.screenStarting) return;
+      if (st.screenStream) {
+        stopScreenShare();
         set({ screenOn: false, screenStream: null });
         return;
       }
-      try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        stream.getVideoTracks()[0]?.addEventListener("ended", () =>
-          set({ screenOn: false, screenStream: null })
-        );
-        set({ screenOn: true, screenStream: stream });
-      } catch {
-        get().showToast("Compartilhamento de tela cancelado ou indisponível.");
+      if (!st.connectedVoiceId) {
+        get().showToast("Entre em uma call para compartilhar a tela.");
+        return;
       }
+      const devices = navigator.mediaDevices;
+      if (!devices?.getDisplayMedia) {
+        get().showToast("Este navegador não oferece captura de tela. Use um navegador compatível em HTTPS.");
+        return;
+      }
+      const request = ++screenRequest;
+      const profile = screenShareProfile(useSettings.getState());
+      set({ screenStarting: true });
+      try {
+        const stream = await devices.getDisplayMedia({ video: screenCaptureConstraints(profile), audio: false });
+        const track = stream.getVideoTracks()[0];
+        if (request !== screenRequest || !track || track.readyState !== "live") {
+          stopStream(stream);
+          return;
+        }
+        if ("contentHint" in track) track.contentHint = profile.fps === 60 ? "motion" : "detail";
+        track.addEventListener("ended", () => {
+          if (get().screenStream === stream) {
+            stopScreenShare();
+            set({ screenOn: false, screenStream: null });
+          }
+        }, { once: true });
+        set({ screenOn: true, screenStream: stream, screenStarting: false });
+        const latest = screenShareProfile(useSettings.getState());
+        if (latest.height !== profile.height || latest.fps !== profile.fps) updateActiveScreenShare();
+      } catch {
+        if (request === screenRequest) get().showToast("Compartilhamento de tela cancelado ou indisponível.");
+      } finally {
+        if (request === screenRequest && get().screenStarting) set({ screenStarting: false });
+      }
+    },
+
+    toggleScreenView: (ownerId) => set((s) => ({
+      hiddenScreenViews: s.hiddenScreenViews.includes(ownerId)
+        ? s.hiddenScreenViews.filter((id) => id !== ownerId)
+        : [...s.hiddenScreenViews, ownerId],
+    })),
+
+    setScreenSharePreferences: (patch) => {
+      useSettings.getState().update(patch);
+      updateActiveScreenShare();
     },
 
     startPreview: () => {
