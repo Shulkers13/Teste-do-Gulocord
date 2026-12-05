@@ -5,10 +5,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const appDir = existsSync(path.join(root, "salas-chat", "src", "App.tsx"))
-  ? path.join(root, "salas-chat")
-  : root;
-const serverDir = path.join(appDir, "server");
+const nestedAppDir = path.join(root, "salas-chat");
+const hasRootApp =
+  existsSync(path.join(root, "index.html")) && existsSync(path.join(root, "src", "App.tsx"));
+const appDir = hasRootApp
+  ? root
+  : existsSync(path.join(nestedAppDir, "src", "App.tsx"))
+    ? nestedAppDir
+    : root;
+const serverDir = [
+  path.join(root, "salas-chat", "server"),
+  path.join(appDir, "server"),
+  path.join(root, "server"),
+].find((dir) => existsSync(path.join(dir, "package.json")));
+if (!serverDir) {
+  console.error("[start] Nao encontrei server/package.json nem salas-chat/server/package.json.");
+  process.exit(1);
+}
 const distIndex = path.join(appDir, "dist", "index.html");
 const serverRequire = createRequire(path.join(serverDir, "package.json"));
 
@@ -35,9 +48,7 @@ function npm(args, cwd) {
 if (!existsSync(distIndex) || !serverDepsReady()) {
   console.log("[start] dist ou dependencias ausentes; executando npm run build...");
   try {
-    // Na estrutura final, o package.json da raiz encaminha o build para salas-chat/.
-    // No checkout do editor, o package.json da raiz builda Vite diretamente.
-    npm(["run", "build"], root);
+    npm(["run", "build"], appDir);
     if (!serverDepsReady()) npm(["install", "--omit=dev", "--no-audit", "--no-fund"], serverDir);
   } catch (err) {
     console.error(`[start] Falha ao preparar build/dependencias: ${err.message}`);
@@ -50,7 +61,7 @@ if (!existsSync(distIndex) || !serverDepsReady()) {
   process.exit(1);
 }
 
-// dotenv/config and static paths are relative to salas-chat/server/.
+// dotenv/config and server paths are relative to the selected backend folder.
 process.chdir(serverDir);
-console.log(`[start] GuloCord em ${serverDir}`);
+console.log(`[start] Frontend em ${appDir}; backend em ${serverDir}`);
 await import(pathToFileURL(path.join(serverDir, "index.js")).href);

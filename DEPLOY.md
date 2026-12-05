@@ -7,25 +7,26 @@ Baixe `Gulocord-main-final.zip` e extraia. O arquivo contem uma pasta chamada
 
 ```text
 raiz do repositorio/
-  .github/                 preservado sem alteracoes
-  android/                 preservado sem alteracoes
+  android/
   salas-chat/
     server/
     src/
-    .env.example
-    .node-version
-    index.html
     package.json
     package-lock.json
     README.md
     tsconfig.json
     vite.config.ts
+  src/                     frontend servido pelo Render
   .gitignore
   .node-version
   DEPLOY.md
-  package.json             encaminha os comandos para salas-chat/
+  index.html
+  package.json
+  package-lock.json
   render.yaml
   start.mjs
+  tsconfig.json
+  vite.config.ts
 ```
 
 Nao envie uma pasta a mais, nao renomeie `salas-chat/` e nao coloque o
@@ -39,8 +40,8 @@ Crie/conecte um Web Service Node e configure:
 | Campo | Valor |
 | --- | --- |
 | Root Directory | *(vazio)* |
-| Build Command | `npm install` |
-| Start Command | `npm start` |
+| Build Command | `npm install && npm run build && cd salas-chat/server && npm install --omit=dev` |
+| Start Command | `node start.mjs` |
 | Health Check Path | `/api/health` |
 | Node | `22.16.0` (arquivo `.node-version`) |
 
@@ -63,20 +64,20 @@ Twilio pode ser usado como alternativa via `TWILIO_ACCOUNT_SID` e
 `TWILIO_AUTH_TOKEN`. Render fornece `PORT` e `RENDER_EXTERNAL_URL`.
 Nunca coloque valores reais no `.env.example` ou no GitHub.
 
-## 4. Primeiro start / dependencias
+## 4. Build e inicializacao
 
-O Build Command pedido, `npm install`, instala o wrapper da raiz. O
-`start.mjs` confere se existem `salas-chat/dist/index.html` e as dependencias
-do servidor (`express`, `socket.io`, `pg`, `dotenv`, `cors`). Se faltar algo,
-executa `npm run build` antes de iniciar:
+O frontend ativo esta em `src/` e o Vite gera `dist/` na raiz. O backend
+Express/Socket.IO fica em `salas-chat/server/` e serve esse mesmo `dist/`.
+O `start.mjs` confirma que o build e as dependencias do servidor existem antes
+de iniciar:
 
-1. Instala dependencias do site em `salas-chat/`.
-2. Compila o Vite para `salas-chat/dist/`.
+1. Instala as dependencias do frontend na raiz.
+2. Compila o Vite para `dist/` na raiz.
 3. Instala dependencias de producao em `salas-chat/server/`.
-4. Carrega `salas-chat/server/index.js`.
+4. `node start.mjs` inicia `salas-chat/server/index.js`.
 
-Assim a primeira inicializacao funciona mesmo que o Build Command seja apenas
-`npm install`; o log do Render mostrara `[start]` e `[build]` durante o preparo.
+O backend escuta em `process.env.PORT` no host `0.0.0.0`, como exigido pelo
+Render. O servico usa um unico Web Service para frontend, API e Socket.IO.
 
 ## 5. Persistencia, Neon e verificacao
 
@@ -111,7 +112,8 @@ Depois de extrair `Gulocord-main/`:
 ```sh
 npm install
 npm run build
-npm start
+cd salas-chat/server && npm install --omit=dev
+cd ../.. && node start.mjs
 ```
 
 Abra `http://localhost:8787`. Sem `DATABASE_URL`, o backend usa memoria apenas

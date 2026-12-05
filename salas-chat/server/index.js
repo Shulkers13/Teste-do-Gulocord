@@ -147,7 +147,12 @@ registerAuthRoutes(app, {
 // Se `npm run build` gerou dist/ na raiz, o próprio backend serve o site.
 // Assim dá para publicar tudo em UM único Web Service no Render.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const distDir = path.resolve(__dirname, "../dist");
+const distCandidates = [
+  path.resolve(__dirname, "../../dist"),
+  path.resolve(__dirname, "../dist"),
+];
+const distDir =
+  distCandidates.find((dir) => existsSync(path.join(dir, "index.html"))) ?? distCandidates[0];
 if (existsSync(distDir)) {
   app.use(express.static(distDir));
   // SPA: qualquer rota que não seja da API devolve o index.html.

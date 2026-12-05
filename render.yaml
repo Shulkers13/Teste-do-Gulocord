@@ -1,12 +1,12 @@
 # Um Web Service serve site, API e Socket.IO na mesma URL.
-# start.mjs prepara o build se o Render so executou "npm install".
+# O frontend fica na raiz; API e Socket.IO ficam em salas-chat/server/.
 services:
   - type: web
     name: gulocord-arena
     runtime: node
     plan: free
-    buildCommand: npm install
-    startCommand: npm start
+    buildCommand: npm install && npm run build && cd salas-chat/server && npm install --omit=dev
+    startCommand: node start.mjs
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
