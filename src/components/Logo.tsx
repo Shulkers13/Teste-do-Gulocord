@@ -1,12 +1,16 @@
-import { Bird } from "lucide-react";
+import gulocordLogo from "../assets/gulocord-logo.png";
 
-export default function Logo() {
+type LogoProps = {
+  className?: string;
+};
+
+export default function Logo({ className = "" }: LogoProps) {
   return (
-    <div className="flex select-none items-center gap-1.5">
-      <Bird size={26} strokeWidth={2.5} className="text-brand" />
-      <span className="bg-gradient-to-r from-[#c9a3ff] to-brand bg-clip-text font-display text-[22px] font-black tracking-tight text-transparent">
-        GULOCORD
-      </span>
-    </div>
+    <img
+      src={gulocordLogo}
+      alt="GuloCord"
+      draggable={false}
+      className={`block h-auto w-full max-w-[224px] select-none object-contain ${className}`}
+    />
   );
 }

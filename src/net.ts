@@ -152,7 +152,10 @@ export function connectSocket(
   useNet.setState({ status: "connecting", error: null });
   socket = io(url, {
     transports: ["websocket", "polling"],
-    reconnectionAttempts: 8,
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 3000,
     auth: { token, avatar: profile.avatar ?? null, adminPassword },
   });
   socket.on("ready", ({ uid, admin }) => {
@@ -198,6 +201,23 @@ export function emitReaction(id: string, emoji: string) {
   socket?.emit("chat:react", { id, emoji });
 }
 
+export function emitDeleteMessage(
+  id: string,
+  channel: string,
+  ack: (res: { ok?: boolean; error?: string }) => void
+) {
+  if (!socket) return ack({ error: "Sem conexão com o servidor." });
+  socket
+    .timeout(8000)
+    .emit(
+      "chat:delete",
+      { id, channel },
+      (err: Error | null, res: { ok?: boolean; error?: string }) => {
+        ack(err ? { error: "O servidor não respondeu. Tente de novo." } : res);
+      }
+    );
+}
+
 export function emitVoiceJoin(channelId: string) {
   socket?.emit("voice:join", channelId);
 }
@@ -238,12 +258,28 @@ export interface ServerDmSummary {
   online?: boolean;
 }
 
+export interface ServerDirectoryUser {
+  id: string;
+  name: string;
+  color: string;
+  avatar: string | null;
+}
+
 export function emitDmList(
   lastRead: Record<string, number>,
-  ack: (res: { ok?: boolean; error?: string; conversations?: ServerDmSummary[] }) => void
+  ack: (res: { ok?: boolean; error?: string; conversations?: ServerDmSummary[]; users?: ServerDirectoryUser[] }) => void
 ) {
   if (!socket) return;
-  socket.timeout(8000).emit("dm:list", { lastRead }, (err: Error | null, res: { ok?: boolean; conversations?: ServerDmSummary[] }) => {
+  socket.timeout(8000).emit("dm:list", { lastRead }, (err: Error | null, res: { ok?: boolean; conversations?: ServerDmSummary[]; users?: ServerDirectoryUser[] }) => {
+    ack(err ? { error: "timeout" } : res);
+  });
+}
+
+export function emitUsersList(
+  ack: (res: { ok?: boolean; error?: string; users?: ServerDirectoryUser[] }) => void
+) {
+  if (!socket) return;
+  socket.timeout(6000).emit("users:list", {}, (err: Error | null, res: { ok?: boolean; users?: ServerDirectoryUser[] }) => {
     ack(err ? { error: "timeout" } : res);
   });
 }
@@ -295,6 +331,18 @@ export async function fetchIceServers(): Promise<RTCIceServer[]> {
     return list;
   } catch {
     return [{ urls: "stun:stun.l.google.com:19302" }];
+  }
+}
+
+export async function fetchDirectoryUsers(token?: string): Promise<ServerDirectoryUser[]> {
+  if (!getServerUrl()) return [];
+  try {
+    const data = await api<{ users?: ServerDirectoryUser[] }>("/api/users", {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    return Array.isArray(data.users) ? data.users : [];
+  } catch {
+    return [];
   }
 }
 

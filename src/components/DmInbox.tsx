@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MessageSquarePlus, MessagesSquare, Search, X } from "lucide-react";
 import { useStore, type DmSummary } from "../store";
-import { useRoster } from "../hooks";
+import { useAllAccounts, useRoster } from "../hooks";
 import { refreshDmList } from "../realtime";
 import { clockTime } from "../utils/format";
 import type { Member } from "../types";
@@ -31,7 +31,8 @@ function InboxBody({ onClose }: { onClose: () => void }) {
   const dmIndex = useStore((s) => s.dmIndex);
   const openDm = useStore((s) => s.openDm);
   const serverOnline = useStore((s) => s.serverOnline);
-  const { all, byId } = useRoster();
+  const { byId } = useRoster();
+  const { allAccounts, accountById } = useAllAccounts();
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -52,13 +53,20 @@ function InboxBody({ onClose }: { onClose: () => void }) {
     [dmIndex, q]
   );
   const withConversation = new Set(conversations.map((c) => c.peerId));
-  const others = all.filter(
-    (m) => m.id !== "me" && !withConversation.has(m.id) && (!q || m.name.toLowerCase().includes(q))
+  const remainingAccounts = useMemo(
+    () =>
+      allAccounts.filter(
+        (m) => !withConversation.has(m.id) && (!q || m.name.toLowerCase().includes(q))
+      ),
+    [allAccounts, withConversation, q]
   );
+  const onlineOthers = remainingAccounts.filter((m) => m.status === "online");
+  const offlineAccounts = remainingAccounts.filter((m) => m.status !== "online");
   const totalUnread = Object.values(dmIndex).reduce((n, c) => n + c.unread, 0);
 
   const memberFor = (c: DmSummary): Member =>
-    byId.get(c.peerId) ?? {
+    byId.get(c.peerId) ??
+    accountById.get(c.peerId) ?? {
       id: c.peerId,
       name: c.peerName,
       color: c.peerColor,
@@ -162,12 +170,12 @@ function InboxBody({ onClose }: { onClose: () => void }) {
             );
           })}
 
-          {others.length > 0 && (
+          {onlineOthers.length > 0 && (
             <h3 className="px-2 pb-1 pt-4 text-[11px] font-bold uppercase tracking-wide text-faint">
-              Online agora · comece uma conversa
+              Online agora · {onlineOthers.length}
             </h3>
           )}
-          {others.map((m) => (
+          {onlineOthers.map((m) => (
             <button
               key={m.id}
               onClick={() => openDm(m.id)}
@@ -175,25 +183,57 @@ function InboxBody({ onClose }: { onClose: () => void }) {
             >
               <div className="relative shrink-0">
                 <Avatar member={m} size={36} />
-                <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-chat bg-online" />
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-chat bg-online"
+                  aria-label="Online"
+                />
               </div>
-              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[#dbdee1]">{m.name}</span>
+              <div className="min-w-0 flex-1">
+                <span className="block truncate text-[14px] font-medium text-[#dbdee1]">{m.name}</span>
+                <span className="block text-[11px] text-online">Online</span>
+              </div>
               <MessageSquarePlus size={17} className="shrink-0 text-faint group-hover:text-dtext" />
             </button>
           ))}
 
-          {conversations.length === 0 && others.length === 0 && (
+          {offlineAccounts.length > 0 && (
+            <h3 className="px-2 pb-1 pt-4 text-[11px] font-bold uppercase tracking-wide text-faint">
+              Contas que já entraram · {offlineAccounts.length}
+            </h3>
+          )}
+          {offlineAccounts.map((m) => (
+            <button
+              key={m.id}
+              onClick={() => openDm(m.id)}
+              className="group flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-hover"
+            >
+              <div className="relative shrink-0">
+                <Avatar member={m} size={36} />
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-chat bg-faint"
+                  aria-label="Offline"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <span className="block truncate text-[14px] font-medium text-[#dbdee1]">{m.name}</span>
+                <span className="block text-[11px] text-faint">Offline</span>
+              </div>
+              <MessageSquarePlus size={17} className="shrink-0 text-faint group-hover:text-dtext" />
+            </button>
+          ))}
+
+          {conversations.length === 0 && onlineOthers.length === 0 && offlineAccounts.length === 0 && (
             <div className="flex flex-col items-center px-6 py-12 text-center">
               <MessagesSquare size={36} className="text-faint" />
               <p className="mt-3 text-[14px] font-semibold text-dtext">
-                {q ? "Ninguém encontrado" : "Nenhuma conversa ainda"}
+                {q ? "Ninguém encontrado" : "Nenhuma outra conta ainda"}
               </p>
               <p className="mt-1 text-[13px] text-muted">
                 {q
                   ? "Tente outro nome."
                   : serverOnline
-                    ? "Quando alguém entrar na sala, ela aparece aqui para você mandar mensagem."
-                    : "Conecte ao servidor para conversar com seus amigos."}
+                    ? "Assim que outras contas entrarem no GuloCord, todas aparecem aqui para mandar mensagem."
+                    : "Todas as contas que fizerem login aparecem aqui para você mandar mensagem direta."}
               </p>
             </div>
           )}

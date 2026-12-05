@@ -1,11 +1,12 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { DEFAULT_SCREEN_SHARE, type ScreenSharePreferences } from "./screenShare";
 
 export type Theme = "auto" | "dark" | "light" | "black" | "gulocord";
 export type TextSize = "small" | "normal" | "large";
 export type NoiseMode = "off" | "padrao" | "forte";
 
-export interface Prefs {
+export interface Prefs extends ScreenSharePreferences {
   theme: Theme;
   accent: string | null;
   textSize: TextSize;
@@ -37,6 +38,7 @@ export const useSettings = create<SettingsState>()(
       avatar: null,
       animatedSpeak: true,
       sounds: true,
+      ...DEFAULT_SCREEN_SHARE,
       inputId: "",
       outputId: "",
       noiseMode: "off",

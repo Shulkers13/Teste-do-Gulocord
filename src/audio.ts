@@ -71,30 +71,53 @@ export async function startMic(
 ): Promise<MediaStream | null> {
   stopMic();
   const my = seq;
-  const raw = await getRaw(opts);
+
+  // Create/resume the processing context while the call button still has user activation.
+  const AudioContextCtor =
+    window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextCtor) throw new Error("Este navegador não oferece suporte ao áudio da chamada.");
+  const audioContext = new AudioContextCtor();
+  ctx = audioContext;
+  try {
+    if (audioContext.state !== "running") await audioContext.resume();
+  } catch {
+    // Some browsers delay resume until another user gesture.
+  }
+
+  let raw: MediaStream;
+  try {
+    raw = await getRaw(opts);
+  } catch (err) {
+    if (my === seq) {
+      ctx = null;
+      void audioContext.close().catch(() => {});
+    }
+    throw err;
+  }
   if (my !== seq) {
     raw.getTracks().forEach((t) => t.stop());
+    void audioContext.close().catch(() => {});
     return null;
   }
 
   rawStream = raw;
-  ctx = new AudioContext();
-  const src = ctx.createMediaStreamSource(raw);
-  analyser = ctx.createAnalyser();
+  ctx = audioContext;
+  const src = audioContext.createMediaStreamSource(raw);
+  analyser = audioContext.createAnalyser();
   analyser.fftSize = 1024;
-  comp = ctx.createDynamicsCompressor();
-  gate = ctx.createGain();
-  listenGain = ctx.createGain();
-  dest = ctx.createMediaStreamDestination();
+  comp = audioContext.createDynamicsCompressor();
+  gate = audioContext.createGain();
+  listenGain = audioContext.createGain();
+  dest = audioContext.createMediaStreamDestination();
 
   src.connect(analyser);
   src.connect(comp);
   comp.connect(gate);
   gate.connect(dest);
   gate.connect(listenGain);
-  listenGain.connect(ctx.destination);
+  listenGain.connect(audioContext.destination);
   applyChain(opts);
-  void ctx.resume().catch(() => {});
+  if (audioContext.state !== "running") void audioContext.resume().catch(() => {});
 
   const buf = new Float32Array(analyser.fftSize);
   const tick = () => {

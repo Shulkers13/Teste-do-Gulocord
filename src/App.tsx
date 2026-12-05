@@ -5,6 +5,7 @@ import { useStore } from "./store";
 import { useNet } from "./net";
 import { bootstrapRealtime } from "./realtime";
 import { closeAllPeers } from "./rtc";
+import { bindSoundEffects } from "./sounds";
 import CallAudio from "./components/CallAudio";
 import PrivateChat from "./components/PrivateChat";
 import IncomingCall from "./components/IncomingCall";
@@ -23,6 +24,7 @@ export default function App() {
   const isAdmin = useAdmin((s) => s.authenticated);
   const adminView = useAdmin((s) => s.view);
   const sessionUserId = useAuth((s) => s.sessionUserId);
+  useEffect(bindSoundEffects, []);
   if (isAdmin && (adminView === "panel" || !sessionUserId)) return <AdminPanel />;
   if (!sessionUserId) return <AuthScreen />;
   return <Workspace />;
@@ -37,6 +39,8 @@ function Workspace() {
   const setDrawer = useStore((s) => s.setDrawer);
   const toast = useStore((s) => s.toast);
   const me = useMe();
+  const sessionUserId = useAuth((s) => s.sessionUserId);
+  const hydrateLocalDms = useStore((s) => s.hydrateLocalDms);
   const isAdmin = useAdmin((s) => s.authenticated);
   const netUrl = useNet((s) => s.url);
   const netEpoch = useNet((s) => s.epoch);
@@ -45,9 +49,11 @@ function Workspace() {
   // Connects to the Node/Socket.IO server (Render) with the profile session token.
   // Photo changes are synced with "profile:update", so they don't reconnect the socket.
   useEffect(() => {
-    return bootstrapRealtime(me, isAdmin ? ADMIN_PASSWORD : undefined, token);
+    const stop = bootstrapRealtime(me, isAdmin ? ADMIN_PASSWORD : undefined, token);
+    hydrateLocalDms();
+    return stop;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me.name, isAdmin, token, netUrl, netEpoch]);
+  }, [me.name, sessionUserId, isAdmin, token, netUrl, netEpoch]);
 
   useEffect(() => {
     if (!connectedVoiceId) closeAllPeers();

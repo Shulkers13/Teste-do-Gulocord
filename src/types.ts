@@ -17,12 +17,16 @@ export interface Reaction {
 }
 
 export interface Attachment {
-  kind: "image" | "file";
+  kind: "image" | "audio" | "file";
   name: string;
   mime: string;
   size: number;
   /** Data URL so the file can be viewed or downloaded straight from the site. */
-  dataUrl: string;
+  dataUrl?: string;
+  /** Remote file URL (e.g. GIFs). Alternative to dataUrl. */
+  url?: string;
+  /** Audio length in seconds (voice messages / audio files). */
+  durationSec?: number;
 }
 
 export interface Message {

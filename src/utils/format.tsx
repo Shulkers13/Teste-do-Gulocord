@@ -63,7 +63,7 @@ export const ROLE_COLOR: Record<string, string> = {
  */
 export function renderContent(text: string, mentionClass = "text-link"): ReactNode {
   const parts: ReactNode[] = [];
-  const regex = /(`[^`]+`)|(\*\*[^*]+\*\*)|(@[\w.\-À-ú]+)/g;
+  const regex = /(`[^`]+`)|(\*\*[^*]+\*\*)|(@[\w.\-À-ú]+)|(https?:\/\/[^\s<]+)/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let key = 0;
@@ -85,6 +85,22 @@ export function renderContent(text: string, mentionClass = "text-link"): ReactNo
           {tok.slice(2, -2)}
         </strong>
       );
+    } else if (tok.startsWith("http")) {
+      const clean = tok.replace(/[.,!?;:)\]}>]+$/, "");
+      const trail = tok.slice(clean.length);
+      parts.push(
+        <a
+          key={key++}
+          href={clean}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="text-link hover:underline"
+        >
+          {clean}
+        </a>
+      );
+      if (trail) parts.push(trail);
     } else {
       parts.push(
         <span

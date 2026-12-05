@@ -104,7 +104,7 @@ export default function AuthScreen() {
 
       <div className="pop-in relative w-full max-w-[420px] rounded-lg bg-side p-8 shadow-2xl">
         <div className="flex flex-col items-center text-center">
-          <Logo />
+          <Logo className="max-w-[280px]" />
           <h1 className="mt-6 font-display text-[24px] font-extrabold text-dtext">
             {mode === "admin" ? "Acesso administrativo" : "Bem-vindo de volta!"}
           </h1>

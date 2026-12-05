@@ -1,20 +1,31 @@
 {
-  "name": "gulocord-main",
-  "version": "1.0.0",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "npm --prefix salas-chat install --include=dev --no-audit --no-fund && npm --prefix salas-chat run build && npm --prefix salas-chat/server install --omit=dev --no-audit --no-fund",
-    "start": "node start.mjs",
-    "dev": "npm --prefix salas-chat run dev"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "name": "react-vite-tailwind",
   "private": true,
+  "version": "0.0.0",
   "type": "module",
-  "engines": {
-    "node": ">=22.16.0"
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "clsx": "2.1.1",
+    "lucide-react": "^1.87.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "socket.io-client": "^4.8.4",
+    "tailwind-merge": "3.4.0",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.17",
+    "@types/node": "22.19.17",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.1",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3",
+    "vite": "7.3.7",
+    "vite-plugin-singlefile": "2.3.0"
   }
 }

@@ -14,24 +14,32 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Mic,
   Paperclip,
-  ScreenShare,
-  ScreenShareOff,
   Smile,
   SmilePlus,
-  Video,
-  VideoOff,
+  Trash2,
   Volume2,
   X,
 } from "lucide-react";
 import { useStore } from "../store";
+import { useAdmin } from "../admin";
 import { useMemberMenu, useRoster } from "../hooks";
 import type { Attachment, Member, Message } from "../types";
 import Avatar from "./Avatar";
 import EmojiPicker from "./EmojiPicker";
+import GifPicker, { type GifPick } from "./GifPicker";
+import VoiceRecorder from "./VoiceRecorder";
+import AudioPlayer from "./AudioPlayer";
 import { DmHeaderButton } from "./DmButton";
 import { renderContent, clockTime, dayLabel } from "../utils/format";
-import { downloadDataUrl, fileToDataUrl, formatBytes } from "../utils/files";
+import {
+  blobToDataUrl,
+  downloadAttachment,
+  downloadDataUrl,
+  fileToDataUrl,
+  formatBytes,
+} from "../utils/files";
 
 /** Maximum attachment size accepted in the composer. */
 export const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -94,7 +102,7 @@ export function ImageLightbox({
   );
 }
 
-/** Image or file someone sent in the channel. */
+/** Image, audio or file someone sent in the channel. */
 export function AttachmentView({
   attachment,
   onOpenImage,
@@ -102,17 +110,31 @@ export function AttachmentView({
   attachment: Attachment;
   onOpenImage: (src: string, name: string) => void;
 }) {
+  const src = attachment.dataUrl ?? attachment.url ?? "";
+  if (attachment.kind === "audio") {
+    if (!src) return null;
+    return (
+      <AudioPlayer
+        src={src}
+        name={attachment.name}
+        durationSec={attachment.durationSec}
+        onDownload={() => void downloadAttachment(attachment)}
+      />
+    );
+  }
   if (attachment.kind === "image") {
+    if (!src) return null;
     return (
       <button
         type="button"
-        onClick={() => onOpenImage(attachment.dataUrl, attachment.name)}
+        onClick={() => onOpenImage(src, attachment.name)}
         title={`Abrir imagem: ${attachment.name}`}
         className="mt-1.5 block cursor-zoom-in overflow-hidden rounded-lg border border-rail transition-opacity hover:opacity-90"
       >
         <img
-          src={attachment.dataUrl}
+          src={src}
           alt={attachment.name}
+          loading="lazy"
           className="max-h-[320px] max-w-[360px] object-contain"
         />
       </button>
@@ -131,7 +153,7 @@ export function AttachmentView({
       </div>
       <button
         type="button"
-        onClick={() => downloadDataUrl(attachment.dataUrl, attachment.name)}
+        onClick={() => void downloadAttachment(attachment)}
         aria-label={`Baixar arquivo ${attachment.name}`}
         title="Baixar arquivo"
         className="flex shrink-0 items-center justify-center rounded-md p-2 text-muted transition-colors hover:bg-hover hover:text-dtext"
@@ -178,6 +200,7 @@ function MessageItem({
   onReact,
   onMenu,
   onOpenImage,
+  onDelete,
 }: {
   m: Message;
   author: Member;
@@ -185,10 +208,22 @@ function MessageItem({
   onReact: (emoji: string) => void;
   onMenu?: (e: MouseEvent<HTMLElement>) => void;
   onOpenImage: (src: string, name: string) => void;
+  onDelete?: () => void;
 }) {
   const [picker, setPicker] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   return (
-    <div className={`group relative flex gap-4 px-4 py-0.5 hover:bg-msg-hover ${grouped ? "" : "mt-3"}`}>
+    <div
+      onContextMenu={
+        onDelete
+          ? (e) => {
+              e.preventDefault();
+              setConfirmingDelete(true);
+            }
+          : undefined
+      }
+      className={`group relative flex gap-4 px-4 py-0.5 hover:bg-msg-hover ${grouped ? "" : "mt-3"}`}
+    >
       <div className="w-10 shrink-0">
         {grouped ? (
           <span className="block pt-1 text-right text-[10px] text-faint opacity-0 group-hover:opacity-100">
@@ -248,6 +283,25 @@ function MessageItem({
             ))}
           </div>
         )}
+        {confirmingDelete && onDelete && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+            <span>Apagar esta mensagem?</span>
+            <button
+              type="button"
+              onClick={onDelete}
+              className="font-semibold text-dnd hover:underline"
+            >
+              Apagar
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(false)}
+              className="font-medium hover:text-dtext"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="absolute -top-3 right-4 hidden items-center rounded-md border border-rail bg-chat shadow-md group-hover:flex">
@@ -270,6 +324,17 @@ function MessageItem({
             />
           )}
         </div>
+        {onDelete && (
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(true)}
+            aria-label="Apagar mensagem"
+            title="Apagar mensagem"
+            className="p-1.5 text-muted transition-colors hover:text-dnd"
+          >
+            <Trash2 size={17} />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -283,23 +348,23 @@ export default function ChatView() {
   const connectedVoiceId = useStore((s) => s.connectedVoiceId);
   const messages = useStore((s) => s.messages);
   const serverOnline = useStore((s) => s.serverOnline);
-  const camOn = useStore((s) => s.camOn);
-  const screenOn = useStore((s) => s.screenOn);
-  const toggleCam = useStore((s) => s.toggleCam);
-  const toggleScreen = useStore((s) => s.toggleScreen);
   const openText = useStore((s) => s.openText);
   const requestVoice = useStore((s) => s.requestVoice);
   const sendMessage = useStore((s) => s.sendMessage);
   const toggleReaction = useStore((s) => s.toggleReaction);
+  const deleteMessage = useStore((s) => s.deleteMessage);
+  const isAdmin = useAdmin((s) => s.authenticated);
   const setDrawer = useStore((s) => s.setDrawer);
   const showToast = useStore((s) => s.showToast);
   const openMenu = useMemberMenu();
 
   const [value, setValue] = useState("");
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [panel, setPanel] = useState<"emoji" | "gif" | null>(null);
   const [pendingFile, setPendingFile] = useState<Attachment | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const list = messages[activeTextId] ?? [];
@@ -316,13 +381,66 @@ export default function ChatView() {
     sendMessage(text, pendingFile ?? undefined);
     setValue("");
     setPendingFile(null);
-    setPickerOpen(false);
+    setPanel(null);
   };
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
       send();
+    }
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const el = inputRef.current;
+    if (!el) {
+      setValue((v) => v + emoji);
+      return;
+    }
+    const start = el.selectionStart ?? value.length;
+    const end = el.selectionEnd ?? value.length;
+    const next = value.slice(0, start) + emoji + value.slice(end);
+    setValue(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const sendGif = (gif: GifPick) => {
+    sendMessage(value.trim(), {
+      kind: "image",
+      name: `${gif.title.slice(0, 60) || "GIF"}.gif`,
+      mime: "image/gif",
+      size: 0,
+      url: gif.url,
+    });
+    setValue("");
+    setPanel(null);
+  };
+
+  const sendVoice = async (blob: Blob, durationSec: number, mimeType: string) => {
+    if (blob.size > MAX_FILE_BYTES) {
+      showToast("Áudio muito grande (máximo de 15 MB).");
+      return;
+    }
+    try {
+      const dataUrl = await blobToDataUrl(blob);
+      const now = new Date();
+      const stamp = `${String(now.getHours()).padStart(2, "0")}h${String(now.getMinutes()).padStart(2, "0")}`;
+      const ext = mimeType.includes("mp4") || mimeType.includes("m4a") ? "m4a" : "webm";
+      sendMessage("", {
+        kind: "audio",
+        name: `Áudio ${stamp}.${ext}`,
+        mime: mimeType || "audio/webm",
+        size: blob.size,
+        dataUrl,
+        durationSec: Math.max(1, Math.round(durationSec)),
+      });
+      setVoiceOpen(false);
+    } catch {
+      showToast("Não foi possível enviar o áudio.");
     }
   };
 
@@ -337,7 +455,11 @@ export default function ChatView() {
     try {
       const dataUrl = await fileToDataUrl(file);
       setPendingFile({
-        kind: file.type.startsWith("image/") ? "image" : "file",
+        kind: file.type.startsWith("image/")
+          ? "image"
+          : file.type.startsWith("audio/")
+            ? "audio"
+            : "file",
         name: file.name,
         mime: file.type || "application/octet-stream",
         size: file.size,
@@ -376,24 +498,6 @@ export default function ChatView() {
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <DmHeaderButton />
-          <button
-            onClick={() => toggleScreen()}
-            className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-[13px] font-semibold text-white transition-colors ${
-              screenOn ? "bg-accent" : "bg-accent hover:bg-accent-hover"
-            }`}
-          >
-            {screenOn ? <ScreenShareOff size={16} /> : <ScreenShare size={16} />}
-            <span className="hidden sm:inline">{screenOn ? "Parar tela" : "Compartilhar tela"}</span>
-          </button>
-          <button
-            onClick={() => toggleCam()}
-            className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-[13px] font-semibold text-white transition-colors ${
-              camOn ? "bg-accent" : "bg-accent hover:bg-accent-hover"
-            }`}
-          >
-            {camOn ? <VideoOff size={16} /> : <Video size={16} />}
-            <span className="hidden sm:inline">Câmera</span>
-          </button>
         </div>
       </header>
 
@@ -468,6 +572,11 @@ export default function ChatView() {
                   onReact={(emoji) => toggleReaction(m.id, emoji)}
                   onMenu={byId.has(m.authorId) ? openMenu(m.authorId) : undefined}
                   onOpenImage={(src, name) => setLightbox({ src, name })}
+                  onDelete={
+                    m.authorId === "me" || isAdmin
+                      ? () => deleteMessage(m.id, activeTextId)
+                      : undefined
+                  }
                 />
               )}
             </div>
@@ -477,20 +586,23 @@ export default function ChatView() {
 
       {/* Composer */}
       <div className="relative shrink-0 px-4 pb-5 pt-1">
-        {pickerOpen && (
-          <EmojiPicker onClose={() => setPickerOpen(false)} onPick={(e) => setValue((v) => v + e)} />
+        {panel === "emoji" && (
+          <EmojiPicker onClose={() => setPanel(null)} onPick={insertEmoji} />
+        )}
+        {panel === "gif" && (
+          <GifPicker onClose={() => setPanel(null)} onPick={sendGif} />
         )}
         {pendingFile && (
           <div className="fade-in mb-2 flex items-center gap-3 rounded-md border border-rail bg-side p-2">
-            {pendingFile.kind === "image" ? (
+            {pendingFile.kind === "image" && (pendingFile.dataUrl ?? pendingFile.url) ? (
               <img
-                src={pendingFile.dataUrl}
+                src={pendingFile.dataUrl ?? pendingFile.url}
                 alt={`Prévia de ${pendingFile.name}`}
                 className="h-12 w-12 shrink-0 rounded object-cover"
               />
             ) : (
               <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded bg-rail text-muted">
-                <FileText size={20} />
+                {pendingFile.kind === "audio" ? <Mic size={20} /> : <FileText size={20} />}
               </span>
             )}
             <div className="min-w-0 flex-1">
@@ -508,41 +620,71 @@ export default function ChatView() {
             </button>
           </div>
         )}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            aria-label="Anexar arquivo"
-            title="Anexar arquivo"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-hover"
-          >
-            <Paperclip size={18} />
-          </button>
-          <input ref={fileRef} type="file" className="hidden" onChange={onFile} />
-          <button
-            type="button"
-            onClick={() => setPickerOpen((v) => !v)}
-            aria-label="Emojis"
-            title="Emojis"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-hover"
-          >
-            <Smile size={18} />
-          </button>
-          <input
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={onKey}
-            placeholder="Escreva uma mensagem..."
-            className="h-10 min-w-0 flex-1 rounded-lg bg-input px-4 text-[15px] text-dtext placeholder-faint outline-none"
+        {voiceOpen ? (
+          <VoiceRecorder
+            onSend={sendVoice}
+            onCancel={() => setVoiceOpen(false)}
+            onError={(msg) => {
+              showToast(msg);
+              setVoiceOpen(false);
+            }}
           />
-          <button
-            type="button"
-            onClick={send}
-            className="h-10 shrink-0 rounded-md bg-accent px-5 text-[15px] font-semibold text-white transition-colors hover:bg-accent-hover"
-          >
-            Enviar
-          </button>
-        </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              aria-label="Anexar arquivo"
+              title="Anexar arquivo"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-hover"
+            >
+              <Paperclip size={18} />
+            </button>
+            <input ref={fileRef} type="file" className="hidden" onChange={onFile} />
+            <button
+              type="button"
+              onClick={() => setPanel((p) => (p === "emoji" ? null : "emoji"))}
+              aria-label="Emojis"
+              title="Emojis"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-hover"
+            >
+              <Smile size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPanel((p) => (p === "gif" ? null : "gif"))}
+              aria-label="Enviar GIF"
+              title="Enviar GIF"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-hover"
+            >
+              <span className="text-[11px] font-extrabold tracking-tight">GIF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceOpen(true)}
+              aria-label="Gravar áudio"
+              title="Gravar áudio"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-hover"
+            >
+              <Mic size={18} />
+            </button>
+            <input
+              ref={inputRef}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={onKey}
+              placeholder="Escreva uma mensagem..."
+              className="h-10 min-w-0 flex-1 rounded-lg bg-input px-4 text-[15px] text-dtext placeholder-faint outline-none"
+            />
+            <button
+              type="button"
+              onClick={send}
+              className="h-10 shrink-0 rounded-md bg-accent px-5 text-[15px] font-semibold text-white transition-colors hover:bg-accent-hover"
+            >
+              Enviar
+            </button>
+          </div>
+        )}
       </div>
 
       {lightbox && (

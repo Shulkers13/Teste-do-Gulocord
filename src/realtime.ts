@@ -1,6 +1,16 @@
 import type { Socket } from "socket.io-client";
 import type { Member } from "./types";
-import { connectSocket, disconnectSocket, emitDmList, emitVoiceJoin, isOnline, useNet } from "./net";
+import {
+  connectSocket,
+  disconnectSocket,
+  emitDmList,
+  emitUsersList,
+  emitVoiceJoin,
+  fetchDirectoryUsers,
+  isOnline,
+  useNet,
+  type ServerDirectoryUser,
+} from "./net";
 import { useStore, type IncomingCall, type ServerMessage, type ServerPresence } from "./store";
 import { useAuth } from "./auth";
 import {
@@ -79,6 +89,17 @@ export function bootstrapRealtime(profile: Member, adminPassword?: string, token
     const st = useStore.getState();
     if (st.connectedVoiceId) emitVoiceJoin(st.connectedVoiceId);
     refreshDmList();
+    refreshKnownAccounts();
+  });
+
+  socket.on("users:directory", ({ users }: { users?: ServerDirectoryUser[] }) => {
+    if (!Array.isArray(users)) return;
+    const meUid = useStore.getState().serverUid;
+    useStore.getState().rememberAccounts(
+      users
+        .filter((u) => u.id && u.id !== meUid)
+        .map((u) => ({ id: u.id, name: u.name, color: u.color, avatar: u.avatar ?? null }))
+    );
   });
 
   socket.on("presence", (list: ServerPresence[]) => {
@@ -120,6 +141,10 @@ export function bootstrapRealtime(profile: Member, adminPassword?: string, token
 
   socket.on("chat:reactions", ({ id, reactions }: { id: string; reactions: Record<string, string[]> }) => {
     useStore.getState().applyServerReactions(id, reactions ?? {});
+  });
+
+  socket.on("chat:deleted", ({ id, channel }: { id: string; channel: string }) => {
+    useStore.getState().applyServerDeletion({ id, channel: channel ?? "geral" });
   });
 
   /* ---------------------------- private calls ---------------------------- */
@@ -185,7 +210,11 @@ export function bootstrapRealtime(profile: Member, adminPassword?: string, token
     if (s.status !== "online") {
       teardownRtc();
       // A ringing call cannot be answered without the server.
-      if (useStore.getState().incomingCall) useStore.getState().setIncomingCall(null);
+      const st = useStore.getState();
+      if (st.incomingCall) st.setIncomingCall(null);
+      if (st.outgoingCall && !st.outgoingCall.accepted) {
+        st.endPrivateCall(st.outgoingCall.channel, "A conexão caiu antes de a chamada ser atendida.");
+      }
     }
   });
   cleanups.push(unsubStatus);
@@ -193,15 +222,52 @@ export function bootstrapRealtime(profile: Member, adminPassword?: string, token
   return clear;
 }
 
-/** Loads the DM inbox (conversations + unread counts) from the server. */
-export function refreshDmList() {
+/** Loads all registered/logged-in accounts from the server into knownAccounts. */
+export function refreshKnownAccounts() {
   if (!isOnline()) return;
+  const storeList = (users: ServerDirectoryUser[]) => {
+    const meUid = useStore.getState().serverUid;
+    useStore.getState().rememberAccounts(
+      users
+        .filter((u) => u.id && u.id !== meUid)
+        .map((u) => ({ id: u.id, name: u.name, color: u.color, avatar: u.avatar ?? null }))
+    );
+  };
+
+  emitUsersList((res) => {
+    if (res?.ok && Array.isArray(res.users)) {
+      storeList(res.users);
+      return;
+    }
+    const auth = useAuth.getState();
+    const token = auth.users.find((u) => u.id === auth.sessionUserId)?.token;
+    void fetchDirectoryUsers(token).then((users) => {
+      if (users.length) storeList(users);
+    });
+  });
+}
+
+/** Loads the DM inbox (conversations + unread counts) from the server, or hydrates local DMs. */
+export function refreshDmList() {
+  if (!isOnline()) {
+    useStore.getState().hydrateLocalDms();
+    return;
+  }
   const st = useStore.getState();
   emitDmList(st.dmLastRead(), (res) => {
     if (res?.ok && Array.isArray(res.conversations)) {
       useStore.getState().applyDmList(res.conversations);
     }
+    if (res?.ok && Array.isArray(res.users)) {
+      const meUid = useStore.getState().serverUid;
+      useStore.getState().rememberAccounts(
+        res.users
+          .filter((u) => u.id && u.id !== meUid)
+          .map((u) => ({ id: u.id, name: u.name, color: u.color, avatar: u.avatar ?? null }))
+      );
+    }
   });
+  refreshKnownAccounts();
 }
 
 export function disconnectRealtime() {
